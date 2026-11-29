@@ -32,7 +32,6 @@ from tests.nfs.lib.tsm.integration import (
     assert_ganesha_id_unchanged,
     assert_mds_sessions_ok,
     mount_three_exports,
-    reapply_nfs_spec,
     record_ganesha_id,
     redeploy_nfs_daemon,
     remove_nfs_daemon,
@@ -46,7 +45,6 @@ from tests.nfs.lib.tsm.integration import (
     wait_orch_hosts,
 )
 from tests.nfs.tsm.test_nfs_tsm_basic import (
-    build_spec,
     deploy_step,
     nodes_running_nfs,
     safe_cleanup,
@@ -63,7 +61,7 @@ MONITORING_PORT = 19587
 RECOVERY_TIMEOUT = 120
 INTEG_CLIENT_COUNT = 3
 DEFAULT_NFS_COUNT = 3
-TC10_POOL_EXTRA = 1
+TC09_POOL_EXTRA = 1
 HOLD_POLL_SETTLE_SEC = 2
 DEPLOY_SETTLE_SEC = 5
 FALLBACK_MOUNT = "/mnt/integ_exp0"
@@ -249,33 +247,90 @@ def deploy_shared_cluster(ceph_cluster, installer, clients, nfs_nodes, config):
     return ctx
 
 
-def _prepare_tc10_placement(ctx):
-    """TC-10: 4-host pool, 3 daemons (placement count)."""
-    pool_size = ctx.nfs_count + TC10_POOL_EXTRA
+def _prepare_tc09_placement(ctx):
+    """TC-09: teardown 3-host cluster; redeploy 4-host pool with count=3.
+
+    Avoids orch count reapply when growing/shrinking the host list (known issue).
+    Recreates exports, mounts, Node-ids, and suite holds for TC-09/TC-10.
+    """
+    pool_size = ctx.nfs_count + TC09_POOL_EXTRA
     if len(ctx.all_nfs_nodes) < pool_size:
         log.error(
-            "TC-10 needs %s NFS nodes (have %s)", pool_size, len(ctx.all_nfs_nodes)
+            "TC-09 needs %s NFS nodes (have %s)", pool_size, len(ctx.all_nfs_nodes)
         )
         return False
     pool_nodes = ctx.all_nfs_nodes[:pool_size]
-    hosts = [n.hostname for n in pool_nodes]
-    spec = build_spec(
-        NFS_NAME,
-        NFS_PORT,
-        TSM_PORT,
-        True,
+    announce("TC-09: teardown + redeploy 4-host count=3")
+    _teardown_integ(ctx=ctx)
+    ctx.mounts = []
+    ctx.exports = []
+    ctx.tsm_node_ids = {}
+    ctx.server_nid = None
+    ctx.disrupt_since = None
+    ctx.peer_disrupt_post = False
+    ctx.hold_since = None
+    ctx.want_tsm = {}
+
+    step = {
+        "nfs_count": ctx.nfs_count,
+        "nfs_port": NFS_PORT,
+        "tsm_port": TSM_PORT,
+        "monitoring_port": MONITORING_PORT,
+        "placement": "count",
+        "enable_debug": False,
+    }
+    log.info(
+        "TC-09 redeploy nfs_count=%s hosts=%s placement=count",
         ctx.nfs_count,
-        hosts,
-        "count",
-        monitoring_port=MONITORING_PORT,
+        [n.hostname for n in pool_nodes],
     )
-    if not spec or not reapply_nfs_spec(ctx.installer, spec, pool_nodes):
+    result = deploy_step(
+        ctx.ceph_cluster,
+        ctx.installer,
+        ctx.cmd,
+        pool_nodes,
+        step,
+        NFS_NAME,
+        "integ-tc09",
+    )
+    if result is None:
+        log.error("TC-09 redeploy failed")
         return False
-    if not wait_nfs_running_count(ctx.cmd, ctx.nfs_name, ctx.nfs_count):
+    _, active, nfs_port, _ = result
+    if len(active) < ctx.nfs_count:
+        log.error(
+            "TC-09 redeploy: expected >=%s active NFS, got %s",
+            ctx.nfs_count,
+            len(active),
+        )
         return False
+
     ctx.pool_nodes = pool_nodes
+    ctx.active = active
+    ctx.server = active[0]
+    ctx.peers = active[1:]
+    ctx.mount_hostname = active[0].hostname
+    ctx.nfs_port = nfs_port
+
+    ctx.exports = setup_three_exports(ctx.cmd, NFS_NAME)
+    if not ctx.exports:
+        log.error("TC-09 export setup failed")
+        return False
+    ctx.mounts = mount_three_exports(
+        ctx.clients, ctx.exports, ctx.server, nfs_port, ctx.nfs_version
+    )
+    if ctx.mounts is None:
+        log.error("TC-09 mount setup failed")
+        return False
+    enable_nfs_debug_logs(ctx.cmd, NFS_NAME, "TSM")
     _refresh_active(ctx)
-    _cache_node_ids(ctx)
+    time.sleep(DEPLOY_SETTLE_SEC)
+    try:
+        _cache_node_ids(ctx)
+        setup_suite_holds(ctx)
+    except Exception as exc:
+        log.error("TC-09 post-redeploy setup failed: %s", exc)
+        return False
     return True
 
 
@@ -380,6 +435,24 @@ def _post_peer_disrupt(ctx, tag):
             is None
         ):
             return 1
+    # Peer daemon rm/restart/redeploy moves retained records to Old list —
+    # check Old first (avoids ~2min State List timeout that always misses).
+    if tag in ("TC-04", "TC-05", "TC-06"):
+        log.info("[%s] checking primary Old State List for retained baseline", tag)
+        return (
+            0
+            if wait_server_nid_counts(
+                ctx,
+                [ctx.server],
+                ctx.disrupt_since or ctx.hold_since,
+                f"{tag}:primary-retain-old",
+                timeout=RECOVERY_TIMEOUT,
+                list_kind="old",
+            )
+            is not None
+            else 1
+        )
+
     # After primary redeploy/restart live State List may be empty while
     # recovered records sit on Old list — accept either as retained.
     if _wait_nid(ctx, [ctx.server], ctx.hold_since, f"{tag}:primary-retain") is not None:
@@ -549,12 +622,72 @@ def _reboot_mount_server(ctx, tag):
     return 0
 
 
-def tc_09_reboot_peers(ctx, tag):
-    ctx.peer_disrupt_post = True
+def _validate_baseline_counts(ctx, label):
+    """Confirm pinned mount-server Node-id still shows suite hold baseline."""
+    _refresh_active(ctx)
+    hosts = ctx.peers or [ctx.server]
+    if _wait_nid(ctx, hosts, ctx.hold_since, label) is not None:
+        return True
+    if hosts is ctx.peers and _wait_nid(
+        ctx, [ctx.server], ctx.hold_since, label
+    ) is not None:
+        return True
+    log.info("[%s] State List miss; trying Old State List", label)
+    watch = list(dict.fromkeys(([ctx.server] if ctx.server else []) + list(hosts)))
+    if (
+        wait_server_nid_counts(
+            ctx,
+            watch,
+            ctx.disrupt_since or ctx.hold_since,
+            f"{label}-old",
+            timeout=RECOVERY_TIMEOUT,
+            list_kind="old",
+        )
+        is not None
+    ):
+        return True
+    log.error("[%s] baseline TSM counts not retained", label)
+    return False
+
+
+def tc_10_reboot_peers(ctx, tag):
+    """Reboot each peer (validate baseline), then reboot mount server and validate.
+
+    After every peer reboot wait for daemon count and confirm suite hold counts
+    on the pinned mount-server Node-id before the next reboot. Finally reboot
+    the mount server itself and re-check counts. Keeps ``server_nid`` pinned so
+    hostname→id scrape after failover cannot retarget retain.
+    """
     _stamp_disrupt(ctx)
-    for node in ctx.peers:
+    pinned_nid = ctx.server_nid
+    peers = list(ctx.peers)
+    for node in peers:
+        log.info("[%s] reboot peer %s", tag, node.hostname)
         if not reboot_node(node):
             return 1
+        if not wait_nfs_running_count(ctx.cmd, ctx.nfs_name, ctx.nfs_count):
+            log.error(
+                "[%s] NFS daemons not back after reboot of %s", tag, node.hostname
+            )
+            return 1
+        _refresh_active(ctx)
+        ctx.server_nid = pinned_nid
+        if not _validate_baseline_counts(ctx, f"{tag}:after-peer-{node.hostname}"):
+            return 1
+
+    host = ctx.mount_hostname or ctx.server.hostname
+    log.info("[%s] reboot mount server %s (Node-id=%s)", tag, host, pinned_nid)
+    if not reboot_node(ctx.server):
+        return 1
+    if not wait_nfs_running_count(ctx.cmd, ctx.nfs_name, ctx.nfs_count):
+        log.error("[%s] NFS daemons not back after mount-server reboot", tag)
+        return 1
+    _refresh_active(ctx)
+    ctx.server_nid = pinned_nid
+    if not _validate_baseline_counts(ctx, f"{tag}:after-mount-reboot"):
+        return 1
+    # Mid already validated; post uses normal peer-baseline path.
+    ctx.peer_disrupt_post = False
     return 0
 
 
@@ -581,26 +714,28 @@ WORKFLOWS = {
     ),
     "TC-07": ("MDS failover + grace", tc_07_mds_failover),
     "TC-08": ("Reboot mount server", _reboot_mount_server),
-    # PRODUCT BUG: after peer reboot cephadm/ganesha may remapping NFS_Port /
-    # Tsm_Port (e.g. 12053→12054, 26373→26374) and RADOS nodeid; assert_tsm_ready
-    # then fails on expected Tsm_Port. State retain (Old list) still OK.
-    "TC-09": ("Reboot peer nfs nodes", tc_09_reboot_peers),
-    "TC-10": ("Reboot mount server (4-host pool)", _reboot_mount_server),
+    # TC-09: teardown + 4-host/count=3 redeploy (not orch count reapply), then remount.
+    # TC-10: reboot each peer + validate baseline, then reboot mount server + validate.
+    "TC-09": ("Reboot mount server (4-host pool)", _reboot_mount_server),
+    "TC-10": (
+        "Reboot peers one-by-one (validate counts), then reboot mount server",
+        tc_10_reboot_peers,
+    ),
 }
 
 
-def _run_one_tc(ctx, tc_id, tc10_pool, coredump_since):
+def _run_one_tc(ctx, tc_id, tc09_pool, coredump_since):
     desc, fn = WORKFLOWS.get(tc_id, (None, None))
     if not fn:
         return "failed"
     announce(f"Integration [{tc_id}] — {desc}")
-    if tc_id == "TC-10":
-        if len(ctx.all_nfs_nodes) < tc10_pool:
+    if tc_id == "TC-09":
+        if len(ctx.all_nfs_nodes) < tc09_pool:
             log.info(
-                "[%s] skipped (need %s NFS nodes for 4-host pool)", tc_id, tc10_pool
+                "[%s] skipped (need %s NFS nodes for 4-host pool)", tc_id, tc09_pool
             )
             return "skipped"
-        if not _prepare_tc10_placement(ctx):
+        if not _prepare_tc09_placement(ctx):
             return "failed"
     try:
         pre_workflow(ctx, tc_id)
@@ -626,8 +761,8 @@ def run(ceph_cluster, **kw):
     clients = ceph_cluster.get_nodes("client")
     installer = ceph_cluster.get_nodes("installer")[0]
     nfs_count = int(config.get("nfs_count", DEFAULT_NFS_COUNT))
-    tc10_pool = nfs_count + TC10_POOL_EXTRA
-    min_nfs = tc10_pool if "TC-10" in selected else nfs_count
+    tc09_pool = nfs_count + TC09_POOL_EXTRA
+    min_nfs = tc09_pool if "TC-09" in selected else nfs_count
 
     results = {}
     ctx = None
@@ -659,7 +794,7 @@ def run(ceph_cluster, **kw):
                 else:
                     for tc_id in selected:
                         results[tc_id] = _run_one_tc(
-                            ctx, tc_id, tc10_pool, coredump_since
+                            ctx, tc_id, tc09_pool, coredump_since
                         )
     finally:
         if ctx:
