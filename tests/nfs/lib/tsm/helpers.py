@@ -9,7 +9,7 @@ from cli.ceph.ceph import Ceph
 from cli.exceptions import OperationFailedError
 from cli.utilities.filesys import Mount
 from cli.utilities.utils import check_coredump_generated
-from tests.nfs.lib.common_lib import get_nfs_container_id
+from tests.nfs.lib.common_lib import get_nfs_container_id, read_ganesha_conf
 from tests.nfs.lib.multi_active.config import NfsMultiActiveConfig
 from tests.nfs.lib.tsm.constants import NfsFcntlLock
 from utility.log import Log
@@ -62,7 +62,11 @@ def _bump_counts(counts, total, open_c, lock_c, deleg_c):
 
 
 def get_host_tsm_node_id(node, nfs_name):
-    """Return NFS host's TSM id from ``Ganesha ID: N`` in podman logs."""
+    """Return NFS host's TSM id from ``Ganesha ID: N`` in podman logs.
+
+    Falls back to ``RADOS_KV.nodeid`` in ganesha.conf — same id migrates with the
+    daemon under count placement when a peer lands on a spare host (TC-10).
+    """
     _, out = _podman_logs(node, nfs_name)
     node_id = None
     for ln in out.splitlines():
@@ -71,11 +75,22 @@ def get_host_tsm_node_id(node, nfs_name):
             node_id = int(m.group(1))
     if node_id is not None:
         log.info("TSM Node-id on %s = %s (from Ganesha ID)", node.hostname, node_id)
-    else:
-        log.warning(
-            "TSM Node-id not found on %s (no 'Ganesha ID: N' in podman logs)",
+        return node_id
+
+    conf_map = read_ganesha_conf(node, nfs_name=nfs_name)
+    raw = ((conf_map or {}).get(node.hostname) or {}).get("RADOS_KV", {}).get("nodeid")
+    if raw is not None and str(raw).strip().isdigit():
+        node_id = int(str(raw).strip())
+        log.info(
+            "TSM Node-id on %s = %s (from ganesha.conf RADOS_KV.nodeid)",
             node.hostname,
+            node_id,
         )
+        return node_id
+    log.warning(
+        "TSM Node-id not found on %s (no Ganesha ID / RADOS_KV.nodeid)",
+        node.hostname,
+    )
     return node_id
 
 
