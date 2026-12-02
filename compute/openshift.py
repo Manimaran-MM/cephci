@@ -1566,7 +1566,12 @@ class CephVMNodeOCP:
             raise NodeError(f"Failed to create VM {vm_name}: {exc}") from exc
 
     def _ensure_cloudinit_secret(self, secret_name: str, cloud_data: str) -> None:
-        """Create/replace Secret holding cloud-init userdata (avoids 2048-byte inline cap)."""
+        """Create/replace Secret holding cloud-init userdata (avoids 2048-byte inline cap).
+
+        OpenShift ClusterResourceQuota admission can return HTTP 409 when the
+        quota object was concurrently modified. That is not "secret already
+        exists" — retry create in that case instead of blindly replacing.
+        """
         body = client.V1Secret(
             api_version="v1",
             kind="Secret",
@@ -1578,19 +1583,53 @@ class CephVMNodeOCP:
             type="Opaque",
             string_data={"userdata": cloud_data or "#cloud-config\n"},
         )
-        try:
-            self.core_api.create_namespaced_secret(self.namespace, body)
-            LOG.info(f"Created cloud-init Secret {secret_name}")
-        except Exception as exc:
-            if getattr(exc, "status", None) == 409:
-                self.core_api.replace_namespaced_secret(
-                    secret_name, self.namespace, body
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, 6):
+            try:
+                self.core_api.create_namespaced_secret(self.namespace, body)
+                LOG.info(f"Created cloud-init Secret {secret_name}")
+                return
+            except Exception as exc:
+                last_exc = exc
+                status = getattr(exc, "status", None)
+                err_body = getattr(exc, "body", None) or str(exc)
+                if status != 409:
+                    raise NodeError(
+                        f"Failed to create cloud-init Secret {secret_name}: {exc}"
+                    ) from exc
+
+                # Real AlreadyExists → replace. Quota/resourceVersion races → retry.
+                if "AlreadyExists" in err_body:
+                    try:
+                        self.core_api.replace_namespaced_secret(
+                            secret_name, self.namespace, body
+                        )
+                        LOG.info(f"Replaced cloud-init Secret {secret_name}")
+                        return
+                    except Exception as replace_exc:
+                        if getattr(replace_exc, "status", None) == 404:
+                            LOG.warning(
+                                f"cloud-init Secret {secret_name} missing during "
+                                f"replace; retrying create "
+                                f"(attempt {attempt}/5)"
+                            )
+                            sleep(attempt)
+                            continue
+                        raise NodeError(
+                            f"Failed to replace cloud-init Secret "
+                            f"{secret_name}: {replace_exc}"
+                        ) from replace_exc
+
+                LOG.warning(
+                    f"Transient conflict creating cloud-init Secret "
+                    f"{secret_name} (attempt {attempt}/5): {exc}"
                 )
-                LOG.info(f"Replaced cloud-init Secret {secret_name}")
-            else:
-                raise NodeError(
-                    f"Failed to create cloud-init Secret {secret_name}: {exc}"
-                ) from exc
+                sleep(attempt)
+
+        raise NodeError(
+            f"Failed to create cloud-init Secret {secret_name} after retries: "
+            f"{last_exc}"
+        ) from last_exc
 
     def _delete_cloudinit_secret(self, secret_name: str) -> None:
         """Best-effort delete of the VM cloud-init Secret."""
