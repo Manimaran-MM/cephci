@@ -52,7 +52,59 @@ def get_tag(node) -> str:
     return "v" + re.search(r"[0-9]+(\.[0-9]+)+", version).group(0)
 
 
-def one_time_setup(node, rhbuild, branch: str) -> None:
+def _ceph_workunits_ready(node, branch: str) -> bool:
+    """Return True if ./ceph already has workunits for the requested ref."""
+    try:
+        out, _ = node.exec_command(
+            cmd=(
+                "test -d ceph/qa/workunits/rbd && "
+                "test -f ceph/.cephci_cloned_ref && "
+                f"grep -qx {branch!r} ceph/.cephci_cloned_ref"
+            )
+        )
+        return True
+    except CommandFailed:
+        return False
+
+
+def _clone_ceph_workunits(
+    node, branch: str, repo: str = TEST_REPO, tries: int = 5
+) -> None:
+    """Clone upstream ceph workunits with retries; reuse a matching tree."""
+    if _ceph_workunits_ready(node, branch):
+        log.info(f"Reusing existing ceph workunits clone (ref {branch})")
+        return
+
+    last_exc = None
+    for attempt in range(1, tries + 1):
+        try:
+            node.exec_command(
+                cmd=(
+                    "sudo rm -rf ceph && "
+                    f"git clone --branch {branch} --single-branch --depth 1 {repo} && "
+                    f"printf '%s\n' {branch!r} > ceph/.cephci_cloned_ref"
+                )
+            )
+            log.info(
+                f"Cloned {repo} ref {branch} "
+                f"(attempt {attempt}/{tries})"
+            )
+            return
+        except CommandFailed as exc:
+            last_exc = exc
+            log.warning(
+                f"git clone of {repo} ({branch}) failed "
+                f"(attempt {attempt}/{tries}): {exc}"
+            )
+            if attempt < tries:
+                sleep(attempt * 5)
+
+    raise CommandFailed(
+        f"Failed to clone {repo} ref {branch} after {tries} attempts: {last_exc}"
+    )
+
+
+def one_time_setup(node, rhbuild, branch: str, repo: str = TEST_REPO) -> None:
     """
     Installs the pre-requisites for executing the tests.
 
@@ -60,6 +112,7 @@ def one_time_setup(node, rhbuild, branch: str) -> None:
         node:   The node object participating in the test
         branch: The branch that needs to be cloned
         rhbuild: specification of rhbuild. ex: 4.3-rhel-7
+        repo:   Upstream git URL to clone workunits from
     """
     node.exec_command(cmd="sudo rm -rf /etc/yum.repos.d/epel*")
     out, _ = node.exec_command(cmd="ceph osd pool ls")
@@ -68,16 +121,19 @@ def one_time_setup(node, rhbuild, branch: str) -> None:
         if "rbd" not in pool_list:
             node.exec_command(cmd="ceph osd pool create rbd")
 
-    node.exec_command(
-        cmd=f"sudo rm -rf ceph && git clone --branch {branch} --single-branch --depth 1 {TEST_REPO}"
-    )
+    _clone_ceph_workunits(node, branch=branch, repo=repo)
     os_ver = _node_os_major(node)
     ceph_ver = rhbuild.split("-")[0]
 
     if os_ver == "7":
+        # Idempotent under clone reuse across sequential RBD tests.
         node.exec_command(
-            cmd="sed -i '49 a rbd feature disable testimg1 object-map fast-diff deep-flatten' "
-            "ceph/qa/workunits/rbd/kernel.sh"
+            cmd=(
+                "grep -q 'rbd feature disable testimg1 object-map fast-diff deep-flatten' "
+                "ceph/qa/workunits/rbd/kernel.sh || "
+                "sed -i '49 a rbd feature disable testimg1 object-map fast-diff deep-flatten' "
+                "ceph/qa/workunits/rbd/kernel.sh"
+            )
         )
 
     if "4." in ceph_ver:
@@ -185,7 +241,8 @@ def run(ceph_cluster, **kwargs) -> int:
 
     for node in nodes:
         branch = config.get("branch", get_tag(node))
-        one_time_setup(node, rhbuild, branch=branch)
+        repo = config.get("repo_url", TEST_REPO)
+        one_time_setup(node, rhbuild, branch=branch, repo=repo)
 
         cmd = f"cd ceph/{script_dir}; sudo bash {script}"
         if script == "*":
