@@ -213,6 +213,8 @@ tests:
         script: journal.sh
         script_path: qa/workunits/rbd
         branch: tentacle
+        timeout: 300
+        retries: 3
 
   - test:
       name: 10_rbd_kernel

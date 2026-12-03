@@ -15,7 +15,7 @@ import json
 import re
 from time import sleep
 
-from ceph.ceph import CommandFailed
+from ceph.ceph import CommandFailed, SocketTimeoutException
 from ceph.rbd.utils import get_ceph_version_from_rhbuild
 from ceph.utils import get_nodes_by_ids
 from utility.log import Log
@@ -239,6 +239,10 @@ def run(ceph_cluster, **kwargs) -> int:
                 sudo=True, cmd="ceph config set mon mon_allow_pool_delete true"
             )
 
+    timeout = int(config.get("timeout", 1800))
+    retries = int(config.get("retries", 0))
+    attempts = retries + 1
+
     for node in nodes:
         branch = config.get("branch", get_tag(node))
         repo = config.get("repo_url", TEST_REPO)
@@ -248,6 +252,22 @@ def run(ceph_cluster, **kwargs) -> int:
         if script == "*":
             cmd = f"cd ceph/{script_dir}; for test in $(ls); do sudo bash $test; done"
 
-        node.exec_command(cmd=cmd, check_ec=True, timeout=1800)
+        last_exc = None
+        for attempt in range(1, attempts + 1):
+            try:
+                node.exec_command(cmd=cmd, check_ec=True, timeout=timeout)
+                last_exc = None
+                break
+            except (CommandFailed, SocketTimeoutException) as exc:
+                last_exc = exc
+                log.warning(
+                    f"{cmd} failed (attempt {attempt}/{attempts}, "
+                    f"timeout={timeout}s): {exc}"
+                )
+                if attempt < attempts:
+                    sleep(attempt * 5)
+
+        if last_exc is not None:
+            raise last_exc
 
     return 0

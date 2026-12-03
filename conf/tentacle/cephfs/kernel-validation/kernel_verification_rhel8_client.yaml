@@ -48,10 +48,12 @@ globals:
       node5:
         image-name:
           openstack: RHEL-8.8.0-x86_64-ga-latest
+          ocpvirt: datasource://rhel810
         role:
           - client
       node6:
         image-name:
           openstack: RHEL-8.8.0-x86_64-ga-latest
+          ocpvirt: datasource://rhel810
         role:
           - client
