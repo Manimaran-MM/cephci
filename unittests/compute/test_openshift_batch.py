@@ -42,6 +42,8 @@ OCP_CRED = {
     "storage_class": "rh-restricted-nfs",
     "network": "bridge-504",
     "datasources": {
+        "rhel8": "datasource://ceph-jenkins--runtime-int/rhel810-iso",
+        "rhel810": "datasource://ceph-jenkins--runtime-int/rhel810-iso",
         "rhel9": "datasource://openshift-virtualization-os-images/rhel9",
         "rhel10": "datasource://openshift-virtualization-os-images/rhel10",
     },
@@ -358,6 +360,12 @@ def test_validate_ocpvirt_namespace_config_requires_server():
 def test_resolve_ocpvirt_image_name_short_name():
     resolved = resolve_ocpvirt_image_name("datasource://rhel9", OCP_CRED)
     assert resolved == "datasource://openshift-virtualization-os-images/rhel9"
+
+
+def test_resolve_ocpvirt_image_name_rhel810_alias():
+    expected = "datasource://ceph-jenkins--runtime-int/rhel810-iso"
+    assert resolve_ocpvirt_image_name("datasource://rhel8", OCP_CRED) == expected
+    assert resolve_ocpvirt_image_name("datasource://rhel810", OCP_CRED) == expected
 
 
 def test_load_ocpvirt_namespace_config():
