@@ -171,7 +171,7 @@ def _start_upgrade(
         product,
         release,
     )
-    orch.upgrade.start_upgrade({"args": {"image": destination_image}})
+    orch.start_upgrade({"args": {"image": destination_image}})
     orch.monitor_upgrade_status(timeout=upgrade_timeout)
 
 
