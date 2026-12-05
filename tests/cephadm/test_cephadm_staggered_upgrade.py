@@ -62,7 +62,8 @@ def run(ceph_cluster, **kw):
     osd_flags = config.get("osd_flags")
     target_image = config.get("container_image")
     action = config.get("action")
-    node = ceph_cluster.get_nodes(role="mon")[0]
+    installer_nodes = ceph_cluster.get_nodes(role="installer")
+    node = installer_nodes[0] if installer_nodes else ceph_cluster.get_nodes(role="mon")[0]
     orch = Orch(cluster=ceph_cluster, **config)
     client = ceph_cluster.get_nodes(role="client")
     # Check cluster health before upgrade
