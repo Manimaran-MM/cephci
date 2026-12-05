@@ -675,6 +675,7 @@ class Nfs41(object):
             + struct.pack(">I", self.open_seqid)
             + open_stateid
             + struct.pack(">I", self.lock_seqid)
+            + self.clientid
             + pack_opaque(self.lock_owner)
         )
         op = (

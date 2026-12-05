@@ -363,9 +363,6 @@ def run(ceph_cluster, **kw):
         seed_wf_files(client_a, mount, [0, 1, 2, 3], kind="wf")
         seed_wf_files(client_b, mount, [0, 1, 2, 3], kind="wf")
         seed_wf_files(spare_client, spare_mount, [0], kind="spare")
-        if include_delegations:
-            seed_wf_files(client_a, deleg_mount, [2, 3], kind="d")
-
         c1_session = _start_interactive(client_a, file_base(mount, "wf"), "upgrade-c1")
         c2_session = _start_interactive(client_b, file_base(mount, "wf"), "upgrade-c2")
 
@@ -395,7 +392,9 @@ def run(ceph_cluster, **kw):
                 tag="upgrade-deleg-write",
             )
             if (
-                deleg_write_session.open_hold("rw", "n", "nwlock", want_deleg=True)
+                deleg_write_session.open_hold(
+                    "rw", "n", "nwlock", want_deleg=True, create=True
+                )
                 != "success"
             ):
                 raise OperationFailedError("WRITE delegation + lock state failed")
@@ -408,7 +407,12 @@ def run(ceph_cluster, **kw):
                 "d2.txt",
                 tag="upgrade-deleg-read",
             )
-            if deleg_read_session.open_hold("r", "n", want_deleg=True) != "success":
+            if (
+                deleg_read_session.open_hold(
+                    "r", "n", want_deleg=True, create=True
+                )
+                != "success"
+            ):
                 raise OperationFailedError("READ delegation state failed")
             results["pre_upgrade_delegation"] = "passed"
 
