@@ -81,17 +81,11 @@ def run(ceph_cluster, **kw):
     # Staggered upgrade with daemon_types
     if action == "daemon_types":
         daemon_types = config.get("daemon_types")
-        if daemon_types == "osd":
-            limit = config.get("limit")
-            if CephAdm(node).ceph.orch.upgrade.start(
-                image=target_image, daemon_types=daemon_types, limit=limit
-            ):
-                raise StaggeredUpgradeError("Unable to start upgrade with daemon_types")
-        else:
-            if CephAdm(node).ceph.orch.upgrade.start(
-                image=target_image, daemon_types=daemon_types
-            ):
-                raise StaggeredUpgradeError("Unable to start upgrade with daemon_types")
+        limit = config.get("limit")
+        if CephAdm(node).ceph.orch.upgrade.start(
+            image=target_image, daemon_types=daemon_types, limit=limit
+        ):
+            raise StaggeredUpgradeError("Unable to start upgrade with daemon_types")
     # Staggered upgrade with services
     if action == "services":
         services = config.get("services")

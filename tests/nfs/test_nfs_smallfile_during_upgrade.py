@@ -66,7 +66,7 @@ def _run_smallfile_op(
     client.exec_command(sudo=True, cmd=f"mkdir -p {sync_dir}", timeout=60)
     if not sudo:
         client.exec_command(
-            sudo=True, cmd=f"chown cephuser:cephuser {sync_dir}", timeout=60
+            sudo=True, cmd=f"chown cephuser:$(id -gn cephuser) {sync_dir}", timeout=60
         )
     top = f"{mount}/smallfile"
     client.exec_command(sudo=sudo, cmd=f"mkdir -p {top}", timeout=60)
@@ -107,6 +107,8 @@ def run(ceph_cluster, **kw):
     clone_timeout = int(config.get("clone_timeout", 600))
     version = config.get("nfs_version", "4.2")
     port = config.get("port", "2049")
+    ha = bool(config.get("ha", False))
+    vip = config.get("vip")
 
     installer_node = ceph_cluster.get_nodes("installer")[0]
     rados_obj, start_time = init_cluster_health_check(ceph_cluster, config)
@@ -134,7 +136,9 @@ def run(ceph_cluster, **kw):
             fs="cephfs",
             port=port,
             version=version,
-            nfs_server=nfs_hostname,
+            nfs_server=(vip.split("/")[0] if ha and vip else nfs_hostname),
+            ha=ha,
+            vip=vip,
             chown_cephuser=not sudo,
             installer_node=installer_node,
             during_upgrade=True,

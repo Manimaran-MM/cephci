@@ -1,0 +1,192 @@
+#===============================================================================================
+#---    Rolling-upgrade RU coverage suite for NFS-Ganesha                                    ---
+#===============================================================================================
+# This suite adopts the RU-01..RU-17 rolling-upgrade case list into executable
+# CephCI coverage.  The active entries below cover the cases that are supported
+# by the current baremetal topology and available builds:
+#
+#   RU-01  Entry gate / HA VIP setup
+#   RU-02  Disruptive control via multi-active daemon disruption
+#   RU-03  HA VIP rolling upgrade with live IO
+#   RU-04  Complete destination convergence and post-upgrade CRUD
+#   RU-05  OPEN/byte-range lock survival
+#   RU-06  TSM/stateid handoff
+#   RU-07  Multi-active stick-table/failover coverage
+#   RU-08  Delegation hold/recall coverage
+#   RU-09  Continuous IO during upgrade
+#   RU-10  Rootsquash feature hold
+#   RU-11  QoS feature hold
+#   RU-12  9.10.N -> 9.10.z path matrix
+#   RU-15  NFS-only staggered upgrade (--daemon-types nfs --limit 1)
+#   RU-17  NFSv4.1 protocol matrix
+#
+# Out of scope for this active suite:
+#   RU-13  9.10 -> 9.11 (no 9.11 image available in this run)
+#   RU-14  pre-9.10 -> 9.10 control (no pre-9.10 image available)
+#   RU-16  crash/abort/dual-down negatives (not yet automated)
+#
+# Execution order:
+#   1. Create and exercise the RU-01 HA VIP cluster.
+#   2. Run the staggered rolling upgrade and post-upgrade checks on that cluster.
+#   3. Clean the RU-01 cluster, then run the multi-active control cases.
+#   4. Run the TSM, feature-hold, and protocol-matrix cases.
+#===============================================================================================
+tests:
+- test:
+    name: RU-01 HA VIP NFS setup and pre-upgrade operations
+    module: test_nfs_multiple_operations_for_upgrade.py
+    desc: Create HA NFS cluster with ingress VIP and perform pre-upgrade CRUD/IO
+    abort-on-fail: false
+    config:
+      operation: before_upgrade
+      nfs_version: '4.2'
+      clients: 2
+      ha: true
+      vip: 10.64.66.241/26
+      sudo: true
+      file_count: 20
+      dd_command_size_in_M: 10
+- test:
+    name: RU-03-04-09-15 rolling upgrade with live NFS IO
+    module: test_parallel.py
+    desc: Staggered NFS-only upgrade with continuous IO and smallfile workload
+    abort-on-fail: false
+    config:
+      max_time: 14400
+      cancel_pending: true
+    parallel:
+    - test:
+        name: Staggered NFS-only upgrade to destination image
+        module: test_cephadm_staggered_upgrade.py
+        desc: Upgrade one NFS daemon at a time using --daemon-types nfs --limit 1
+        config:
+          action: daemon_types
+          daemon_types: nfs
+          limit: 1
+          container_image: preprod.icr.io/cp/ibm-ceph/ceph-10-rhel10:v9.10.0-30330
+          osd_flags: []
+    - test:
+        name: NFS IO operations during staggered upgrade
+        module: test_nfs_io_operations_during_upgrade.py
+        desc: Create/read/rename/delete and DD IO through the HA VIP during upgrade
+        abort-on-fail: false
+        config:
+          nfs_version: '4.2'
+          clients: 2
+          ha: true
+          vip: 10.64.66.241/26
+          sudo: true
+          file_count: 10
+          dd_command_size_in_M: 5
+          exports_number: 2
+          loop_count: 3
+          io_health_monitor: true
+          stall_threshold_s: 5
+          stall_recovery_timeout_s: 120
+          probe_interval_s: 1
+    - test:
+        name: Smallfile workload during staggered NFS upgrade
+        module: test_nfs_smallfile_during_upgrade.py
+        desc: Continuous smallfile create/read/append/rename/delete during upgrade
+        abort-on-fail: false
+        config:
+          clients: 1
+          nfs_version: '4.2'
+          ha: true
+          vip: 10.64.66.241/26
+          sudo: true
+          threads: 2
+          file_size: 4
+          files: 25
+          max_time: 3600
+          require_upgrade: true
+- test:
+    name: RU-04 post-upgrade NFS operations and cleanup
+    module: test_nfs_multiple_operations_for_upgrade.py
+    desc: Post-upgrade CRUD/IO on the original HA VIP mount and cleanup
+    abort-on-fail: false
+    config:
+      operation: after_upgrade
+      nfs_version: '4.2'
+      clients: 2
+      ha: true
+      vip: 10.64.66.241/26
+      sudo: true
+      file_count: 20
+      dd_command_size_in_M: 10
+- test:
+    name: RU-02 disruptive control - multi-active daemon disruption
+    module: multi_active.test_nfs_multi_active_daemon_disruption.py
+    desc: Control case using NFS/ingress daemon disruption with background IO
+    abort-on-fail: false
+    config:
+      skip_health_check: true
+      io_tool: fio
+      vips:
+      - 10.64.66.241/26
+      - 10.64.66.242/26
+- test:
+    name: RU-05-06-08 TSM state, locks, and delegations across upgrade
+    module: tsm.test_nfs_tsm_upgrade_state.py
+    desc: Validate OPEN, byte-range locks, TSM state, and delegations across rolling
+      upgrade
+    abort-on-fail: false
+    config:
+      nfs_version: '4.2'
+      nfs_count: 4
+      source_image: preprod.icr.io/cp/ibm-ceph/ceph-10-rhel10:v9.10.0-29990
+      destination_image: preprod.icr.io/cp/ibm-ceph/ceph-10-rhel10:v9.10.0-30330
+      upgrade_timeout: 1800
+      product: ibm
+      release: '9.10'
+      include_delegations: true
+      include_extended_coverage: true
+- test:
+    name: RU-07 multi-active stick table and failover
+    module: multi_active.test_nfs_multi_active_failover.py
+    desc: Validate stick-table behavior and IO continuity during NFS/ingress failover
+    abort-on-fail: false
+    config:
+      skip_health_check: false
+      io_tool: fio
+      vips:
+      - 10.64.66.241/26
+      - 10.64.66.242/26
+- test:
+    name: RU-10 rootsquash feature hold
+    module: test_export_rootsquash.py
+    desc: Validate rootsquash policy before and after rolling-upgrade coverage
+    abort-on-fail: false
+    config:
+      nfs_version: '4.2'
+      clients: 3
+- test:
+    name: RU-11 QoS feature hold
+    module: qos.test_nfs_qos_on_cluster_level_enablement.py
+    desc: Validate PerShare QoS policy persistence and enforcement
+    abort-on-fail: false
+    config:
+      control: bandwidth_control
+      cephfs_volume: cephfs
+      cluster_name: cephfs-nfs
+      max_export_write_bw: 8MB
+      max_export_read_bw: 8MB
+      max_client_write_bw: 8MB
+      max_client_read_bw: 8MB
+      qos_type: PerShare
+      operation: restart
+- test:
+    name: RU-17 NFSv4.1 protocol matrix
+    module: tsm.test_nfs_tsm_upgrade_state.py
+    desc: Repeat TSM rolling-upgrade state coverage using NFSv4.1
+    abort-on-fail: false
+    config:
+      nfs_version: '4.1'
+      nfs_count: 4
+      source_image: preprod.icr.io/cp/ibm-ceph/ceph-10-rhel10:v9.10.0-29990
+      destination_image: preprod.icr.io/cp/ibm-ceph/ceph-10-rhel10:v9.10.0-30330
+      upgrade_timeout: 1800
+      product: ibm
+      release: '9.10'
+      include_delegations: true
+      include_extended_coverage: false

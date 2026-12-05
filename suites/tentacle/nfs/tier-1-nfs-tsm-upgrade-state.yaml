@@ -14,117 +14,117 @@
 #   post-upgrade state retention.
 #===============================================================================================
 tests:
-  - test:
-      abort-on-fail: true
-      desc: Install software pre-requisites for cluster deployment.
-      module: install_prereq.py
-      name: setup pre-requisites
+  # - test:
+  #     abort-on-fail: true
+  #     desc: Install software pre-requisites for cluster deployment.
+  #     module: install_prereq.py
+  #     name: setup pre-requisites
 
-  - test:
-      abort-on-fail: true
-      config:
-        steps:
-          - config:
-              command: bootstrap
-              service: cephadm
-              args:
-                mon-ip: node1
-          - config:
-              command: add_hosts
-              service: host
-              args:
-                attach_ip_address: true
-                labels: apply-all-labels
-          - config:
-              command: apply
-              service: osd
-              args:
-                all-available-devices: true
-          - config:
-              command: apply
-              service: rgw
-              pos_args:
-                - rgw.1
-              args:
-                placement:
-                  label: rgw
-          - config:
-              args:
-                - "ceph fs volume create cephfs"
-              command: shell
-          - config:
-              args:
-                placement:
-                  label: mds
-              base_cmd_args:
-                verbose: true
-              command: apply
-              pos_args:
-                - cephfs
-              service: mds
-          - config:
-              args:
-                - "ceph osd pool create rbd"
-              command: shell
-          - config:
-              args:
-                - "rbd pool init rbd"
-              command: shell
-      desc: bootstrap and deploy services.
-      destroy-cluster: false
-      polarion-id: CEPH-83573713
-      module: test_cephadm.py
-      name: Deploy cluster using cephadm
+  # - test:
+  #     abort-on-fail: true
+  #     config:
+  #       steps:
+  #         - config:
+  #             command: bootstrap
+  #             service: cephadm
+  #             args:
+  #               mon-ip: node1
+  #         - config:
+  #             command: add_hosts
+  #             service: host
+  #             args:
+  #               attach_ip_address: true
+  #               labels: apply-all-labels
+  #         - config:
+  #             command: apply
+  #             service: osd
+  #             args:
+  #               all-available-devices: true
+  #         - config:
+  #             command: apply
+  #             service: rgw
+  #             pos_args:
+  #               - rgw.1
+  #             args:
+  #               placement:
+  #                 label: rgw
+  #         - config:
+  #             args:
+  #               - "ceph fs volume create cephfs"
+  #             command: shell
+  #         - config:
+  #             args:
+  #               placement:
+  #                 label: mds
+  #             base_cmd_args:
+  #               verbose: true
+  #             command: apply
+  #             pos_args:
+  #               - cephfs
+  #             service: mds
+  #         - config:
+  #             args:
+  #               - "ceph osd pool create rbd"
+  #             command: shell
+  #         - config:
+  #             args:
+  #               - "rbd pool init rbd"
+  #             command: shell
+  #     desc: bootstrap and deploy services.
+  #     destroy-cluster: false
+  #     polarion-id: CEPH-83573713
+  #     module: test_cephadm.py
+  #     name: Deploy cluster using cephadm
 
-  - test:
-      abort-on-fail: true
-      config:
-        command: add
-        id: client.1
-        node: node6
-        install_packages:
-          - ceph-common
-          - ceph-fuse
-        copy_admin_keyring: true
-      desc: Configure client.1
-      destroy-cluster: false
-      module: test_client.py
-      name: configure client
+  # - test:
+  #     abort-on-fail: true
+  #     config:
+  #       command: add
+  #       id: client.1
+  #       node: node6
+  #       install_packages:
+  #         - ceph-common
+  #         - ceph-fuse
+  #       copy_admin_keyring: true
+  #     desc: Configure client.1
+  #     destroy-cluster: false
+  #     module: test_client.py
+  #     name: configure client
 
-  - test:
-      abort-on-fail: true
-      config:
-        command: add
-        id: client.2
-        node: node7
-        install_packages:
-          - ceph-common
-          - ceph-fuse
-        copy_admin_keyring: true
-      desc: Configure client.2
-      destroy-cluster: false
-      module: test_client.py
-      name: configure client
+  # - test:
+  #     abort-on-fail: true
+  #     config:
+  #       command: add
+  #       id: client.2
+  #       node: node7
+  #       install_packages:
+  #         - ceph-common
+  #         - ceph-fuse
+  #       copy_admin_keyring: true
+  #     desc: Configure client.2
+  #     destroy-cluster: false
+  #     module: test_client.py
+  #     name: configure client
 
-  - test:
-      abort-on-fail: true
-      config:
-        command: add
-        id: client.3
-        node: node8
-        install_packages:
-          - ceph-common
-          - ceph-fuse
-        copy_admin_keyring: true
-      desc: Configure client.3
-      destroy-cluster: false
-      module: test_client.py
-      name: configure client
+  # - test:
+  #     abort-on-fail: true
+  #     config:
+  #       command: add
+  #       id: client.3
+  #       node: node8
+  #       install_packages:
+  #         - ceph-common
+  #         - ceph-fuse
+  #       copy_admin_keyring: true
+  #     desc: Configure client.3
+  #     destroy-cluster: false
+  #     module: test_client.py
+  #     name: configure client
 
   - test:
       name: NFS TSM rolling upgrade state retention
       module: tsm.test_nfs_tsm_upgrade_state.py
-      desc: Validate open, lock, and delegation state across full grace and rolling upgrade
+      desc: Validate open, lock, delegation, multi-export, share-deny, runtime-export, and gRPC reachability across full grace and rolling upgrade
       abort-on-fail: false
       config:
         nfs_version: "4.2"
@@ -135,3 +135,4 @@ tests:
         product: ibm
         release: "9.10"
         include_delegations: true
+        include_extended_coverage: true

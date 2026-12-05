@@ -516,7 +516,7 @@ class NfsAcl:
                     f"{nfs_server}:{export} {mount_point}"
                 ),
             )
-        client.exec_command(sudo=True, cmd=f"chown cephuser:cephuser {mount_point}")
+        client.exec_command(sudo=True, cmd=f"chown cephuser:$(id -gn cephuser) {mount_point}")
         log.info("Remount of %s completed on %s", export, client.hostname)
 
     # -- logging helpers ------------------------------------------------------

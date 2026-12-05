@@ -332,7 +332,7 @@ def mount_xcopy_nfs(ctx, remount=False):
                 nfs_name=ctx.get("nfs_name"),
             )
             client.exec_command(
-                sudo=True, cmd=f"chown cephuser:cephuser {mount}", check_ec=False
+                sudo=True, cmd=f"chown cephuser:$(id -gn cephuser) {mount}", check_ec=False
             )
             log.info(
                 "%sed %s:%s at %s on %s",

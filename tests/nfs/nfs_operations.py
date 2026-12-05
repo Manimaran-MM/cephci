@@ -893,7 +893,7 @@ def setup_nfs_cluster(
                 # Transfer ownership of the mount directory to cephuser so that
                 # non-root test operations can write to the mount without sudo
                 client.exec_command(
-                    sudo=True, cmd=f"chown cephuser:cephuser {nfs_mount}"
+                    sudo=True, cmd=f"chown cephuser:$(id -gn cephuser) {nfs_mount}"
                 )
                 log.info("Transferred ownership of %s to cephuser" % nfs_mount)
             i += 1
@@ -1106,7 +1106,7 @@ def setup_custom_nfs_cluster_multi_export_client(
                 # Transfer ownership of the mount directory to cephuser so that
                 # non-root test operations can write to the mount without sudo
                 clients[client_num].exec_command(
-                    sudo=True, cmd=f"chown cephuser:cephuser {mount_name}"
+                    sudo=True, cmd=f"chown cephuser:$(id -gn cephuser) {mount_name}"
                 )
                 log.info("Transferred ownership of %s to cephuser" % mount_name)
                 sleep(1)
@@ -1967,10 +1967,12 @@ def chown_mount_for_cephuser(client, mount_name):
 
     # Perform chown with verification
     try:
-        client.exec_command(sudo=True, cmd=f"chown cephuser:cephuser {mount_name}")
+        client.exec_command(sudo=True, cmd=f"chown cephuser:$(id -gn cephuser) {mount_name}")
         # Verify ownership changed
+        group, _ = client.exec_command(sudo=True, cmd="id -gn cephuser")
         out, _ = client.exec_command(sudo=True, cmd=f"stat -c '%U:%G' {mount_name}")
-        if "cephuser:cephuser" not in out:
+        expected = f"cephuser:{group.strip()}"
+        if out.strip() != expected:
             raise OperationFailedError(f"Ownership verification failed: {out}")
         log.info("Transferred ownership of %s to cephuser", mount_name)
     except CommandFailed as e:
