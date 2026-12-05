@@ -54,7 +54,7 @@ EXTENDED_EXPORT_IDS = ("a", "b", "c", "d")
 SHARE_DENY_CASES = (
     ("sd0", "r", "n", "r", "success"),
     ("sd1", "r", "r", "r", "denied"),
-    ("sd2", "w", "n", "r", "denied"),
+    ("sd2", "w", "n", "r", "success"),
     ("sd3", "w", "w", "w", "denied"),
     ("sd4", "rw", "b", "r", "denied"),
     ("sd5", "rw", "b", "w", "denied"),
@@ -615,7 +615,7 @@ def run(ceph_cluster, **kw):
                         )
                         try:
                             actual = alias_probe.open_once(
-                                "rw", "n", create=False
+                                "rw", "n", lock="nwlock", create=False
                             )
                         finally:
                             alias_probe.stop()
@@ -753,7 +753,9 @@ def run(ceph_cluster, **kw):
                     f"m{suffix}.txt",
                     tag=f"multi-export-{suffix}-probe",
                 )
-                actual = probe.open_once("rw", "n", create=False)
+                actual = probe.open_once(
+                    "rw", "n", lock="nwlock", create=False
+                )
                 probe.stop()
                 results[f"multi_export_{suffix}_post_upgrade_conflict"] = (
                     "passed" if actual == "denied" else "failed"
