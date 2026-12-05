@@ -196,6 +196,26 @@ class ShareOpenSession:
         self.stop()
         return open_outcome or "error"
 
+    def open_once(
+        self, access, deny="n", lock=None, want_deleg=False, create=False, timeout=30
+    ):
+        """Run one OPEN (+ optional LOCK) and immediately close. Return outcome."""
+        cmd = self._base_cmd(access, deny, lock, want_deleg, create) + " --once"
+        log.info(
+            "[share_open:%s] once access=%s deny=%s lock=%s on %s",
+            self.tag,
+            access,
+            deny,
+            lock,
+            self.client.hostname,
+        )
+        out, _ = self.client.exec_command(
+            sudo=True, cmd=cmd, timeout=timeout, check_ec=False
+        )
+        text = out or ""
+        self._log_out(text, label=f"once {access}/{deny}")
+        return _parse_result(text, "RESULT")
+
     def stop(self, wait_close_sec=25):
         """Signal hold process to CLOSE; wait for clean exit before kill.
 

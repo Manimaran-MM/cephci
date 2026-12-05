@@ -10,7 +10,9 @@ import json
 import time
 
 from ceph.ceph_admin.orch import Orch
+from cli.ceph.ceph import Ceph
 from cli.cephadm.cephadm import CephAdm
+from cli.utilities.filesys import Mount
 from cli.exceptions import OperationFailedError
 from tests.nfs.lib.tsm.grace_hold import (
     GraceCtx,
@@ -48,6 +50,19 @@ DEFAULT_NFS_COUNT = 4
 MIN_CLIENTS = 3
 DEFAULT_TSM_PORT = 36369
 DEFAULT_UPGRADE_TIMEOUT = 1800
+EXTENDED_EXPORT_IDS = ("a", "b", "c", "d")
+SHARE_DENY_CASES = (
+    ("sd0", "r", "n", "r", "success"),
+    ("sd1", "r", "r", "r", "denied"),
+    ("sd2", "w", "n", "r", "denied"),
+    ("sd3", "w", "w", "w", "denied"),
+    ("sd4", "rw", "b", "r", "denied"),
+    ("sd5", "rw", "b", "w", "denied"),
+    ("sd6", "rw", "b", "rw", "denied"),
+)
+KNOWN_ISSUES = {
+    "runtime_export_registration": "IBMCEPH-17897 / IBMCEPH-17811",
+}
 
 
 def _orch_ps_json(installer, nfs_name):
@@ -189,6 +204,105 @@ def _start_interactive(client, base_prefix, tag):
     return session
 
 
+def _grpc_reachable(installer, nodes):
+    """Return True when the manager can reach gRPC port 50051 on every NFS node."""
+    for node in nodes:
+        host = getattr(node, "ip_address", None) or node.hostname
+        cmd = f"timeout 3 bash -c '</dev/tcp/{host}/50051' && echo ok || echo fail"
+        out, _ = installer.exec_command(sudo=True, cmd=cmd, check_ec=False)
+        if "ok" not in (out or ""):
+            log.error("gRPC port 50051 unreachable on %s", host)
+            return False
+    return True
+
+
+def _mount_existing_export(client, export, mount, nfs_port, server, nfs_version):
+    """Mount an already-created NFS export without creating a new subvolume."""
+    client.create_dirs(dir_path=mount, sudo=True)
+    try:
+        Mount(client).nfs(
+            mount=mount,
+            version=str(nfs_version),
+            port=str(nfs_port),
+            server=server,
+            export=export,
+        )
+        return True
+    except Exception as exc:
+        log.error("Mount existing export %s on %s failed: %s", export, client.hostname, exc)
+        return False
+
+
+def _create_alias_export(client, nfs_name, source_export, alias_export):
+    """Create a second NFS export backed by the same CephFS subvolume path."""
+    subvol = source_export.strip("/")
+    out, _ = client.exec_command(
+        sudo=True,
+        cmd=f"ceph fs subvolume getpath cephfs {subvol} --group_name ganeshagroup",
+        check_ec=False,
+    )
+    path = (out or "").strip()
+    if not path:
+        log.error("No CephFS path returned for alias of %s", source_export)
+        return False
+    out, _ = client.exec_command(
+        sudo=True,
+        cmd=(
+            f"ceph nfs export create cephfs {nfs_name} {alias_export} "
+            f"cephfs --path={path}"
+        ),
+        check_ec=False,
+    )
+    if "error" in (out or "").lower():
+        log.error("Alias export create failed: %s", out)
+        return False
+    return True
+
+
+def _run_share_deny_matrix(client_a, client_b, server, nfs_port, export):
+    """Run the share-reservation matrix on distinct files."""
+    results = {}
+    for name, access, deny, probe_access, expected in SHARE_DENY_CASES:
+        key = f"share_deny_{name}"
+        holder = ShareOpenSession(
+            client_a,
+            server.hostname,
+            nfs_port,
+            export,
+            f"{name}.txt",
+            tag=f"share-deny-{name}",
+        )
+        try:
+            if holder.open_hold(access, deny, create=True) != "success":
+                results[key] = "failed"
+                continue
+            probe = ShareOpenSession(
+                client_b,
+                server.hostname,
+                nfs_port,
+                export,
+                f"{name}.txt",
+                tag=f"share-deny-probe-{name}",
+            )
+            try:
+                actual = probe.open_once(probe_access, "n", create=False)
+            finally:
+                probe.stop()
+            results[key] = "passed" if actual == expected else "failed"
+        finally:
+            holder.stop()
+        log.info(
+            "Share-deny case %s: holder=%s/%s probe=%s expected=%s actual=%s",
+            name,
+            access,
+            deny,
+            probe_access,
+            expected,
+            actual,
+        )
+    return results
+
+
 def _status_text(session):
     """Send ``status`` and return the complete helper output."""
     session.send("status")
@@ -242,6 +356,7 @@ def run(ceph_cluster, **kw):
     product = config.get("product", "ibm")
     release = str(config.get("release", "9.10"))
     include_delegations = bool(config.get("include_delegations", True))
+    include_extended_coverage = bool(config.get("include_extended_coverage", True))
 
     if not source_image or not destination_image:
         raise OperationFailedError(
@@ -279,6 +394,14 @@ def run(ceph_cluster, **kw):
     spare_session = None
     deleg_write_session = None
     deleg_read_session = None
+    extended_sessions = {}
+    runtime_session = None
+    alias_holder = None
+    alias_probe = None
+    alias_export = None
+    alias_mount = None
+    runtime_export = None
+    runtime_mount = None
 
     try:
         log.info(
@@ -416,6 +539,134 @@ def run(ceph_cluster, **kw):
                 raise OperationFailedError("READ delegation state failed")
             results["pre_upgrade_delegation"] = "passed"
 
+        if include_extended_coverage:
+            if len({node.hostname for node in active_nodes}) == nfs_count:
+                results["topology_one_daemon_per_host"] = "passed"
+            else:
+                results["topology_one_daemon_per_host"] = "failed"
+
+            if _grpc_reachable(installer, active_nodes):
+                results["grpc_port_50051_reachability"] = "passed"
+            else:
+                results["grpc_port_50051_reachability"] = "failed"
+
+            for suffix in EXTENDED_EXPORT_IDS:
+                export_path = f"/export_tsmupg_{suffix}"
+                mount_path = f"/mnt/tsmupg_{suffix}"
+                if mount_clients(
+                    [client_a],
+                    nfs_name,
+                    export_path,
+                    mount_path,
+                    nfs_port,
+                    primary.hostname,
+                    nfs_version=nfs_version,
+                ):
+                    results[f"multi_export_{suffix}_mount"] = "failed"
+                    continue
+                session = ShareOpenSession(
+                    client_a,
+                    primary.hostname,
+                    nfs_port,
+                    export_path,
+                    f"m{suffix}.txt",
+                    tag=f"multi-export-{suffix}",
+                )
+                if session.open_hold(
+                    "rw", "n", "nwlock", create=True
+                ) == "success":
+                    extended_sessions[suffix] = session
+                    results[f"multi_export_{suffix}_state"] = "passed"
+                else:
+                    results[f"multi_export_{suffix}_state"] = "failed"
+                    session.stop()
+
+            alias_export = "/export_tsmupg_a_alias"
+            alias_mount = "/mnt/tsmupg_a_alias"
+            if _create_alias_export(
+                client_a, nfs_name, "/export_tsmupg_a", alias_export
+            ) and _mount_existing_export(
+                client_b,
+                alias_export,
+                alias_mount,
+                nfs_port,
+                primary.hostname,
+                nfs_version,
+            ):
+                alias_holder = ShareOpenSession(
+                    client_a,
+                    primary.hostname,
+                    nfs_port,
+                    "/export_tsmupg_a",
+                    "same.txt",
+                    tag="same-inode-holder",
+                )
+                try:
+                    if alias_holder.open_hold(
+                        "rw", "n", "nwlock", create=True
+                    ) == "success":
+                        alias_probe = ShareOpenSession(
+                            client_b,
+                            primary.hostname,
+                            nfs_port,
+                            alias_export,
+                            "same.txt",
+                            tag="same-inode-probe",
+                        )
+                        try:
+                            actual = alias_probe.open_once(
+                                "rw", "n", create=False
+                            )
+                        finally:
+                            alias_probe.stop()
+                            alias_probe = None
+                        results["same_inode_cross_export_conflict"] = (
+                            "passed" if actual == "denied" else "failed"
+                        )
+                    else:
+                        results["same_inode_cross_export_conflict"] = "failed"
+                finally:
+                    alias_holder.stop()
+                    alias_holder = None
+            else:
+                results["same_inode_cross_export_conflict"] = "failed"
+
+            results.update(
+                _run_share_deny_matrix(
+                    client_a, client_b, primary, nfs_port, export
+                )
+            )
+
+            runtime_export = "/export_tsmupg_runtime"
+            runtime_mount = "/mnt/tsmupg_runtime"
+            if mount_clients(
+                [client_a],
+                nfs_name,
+                runtime_export,
+                runtime_mount,
+                nfs_port,
+                primary.hostname,
+                nfs_version=nfs_version,
+            ):
+                results["runtime_export_registration"] = "failed"
+            else:
+                runtime_session = ShareOpenSession(
+                    client_a,
+                    primary.hostname,
+                    nfs_port,
+                    runtime_export,
+                    "runtime0.txt",
+                    tag="runtime-export-holder",
+                )
+                if runtime_session.open_hold(
+                    "r", "n", "nrlock", create=True
+                ) == "success":
+                    results["runtime_export_registration"] = "passed"
+                else:
+                    results["runtime_export_registration"] = "failed"
+                    runtime_session.stop()
+                    runtime_session = None
+
         baseline_counts = peer_summary(
             active[1:], nfs_name, node_id=tsm_node_ids.get(primary.hostname)
         )
@@ -456,6 +707,24 @@ def run(ceph_cluster, **kw):
         else:
             results["grace_conflicting_write"] = "failed"
 
+        if include_extended_coverage and runtime_session:
+            runtime_probe = ShareOpenSession(
+                client_b,
+                primary.hostname,
+                nfs_port,
+                "/export_tsmupg_runtime",
+                "runtime0.txt",
+                tag="runtime-export-probe",
+            )
+            runtime_result = runtime_probe.open_once("r", "n", create=False)
+            runtime_probe.stop()
+            results["runtime_export_registration"] = (
+                "passed" if runtime_result == "success" else "failed"
+            )
+            log.info(
+                "Runtime-export compatible READ during grace: %s", runtime_result
+            )
+
         if wait_grace_exit(ctx, grace_since, timeout=150):
             results["grace_exit"] = "failed"
         else:
@@ -473,6 +742,25 @@ def run(ceph_cluster, **kw):
         if c2_session.lock_file(2, "nrlock", timeout=15) != "success":
             raise OperationFailedError("Post-upgrade compatible READ lock failed")
         results["post_upgrade_compatible_lock"] = "passed"
+
+        if include_extended_coverage:
+            for suffix, session in extended_sessions.items():
+                probe = ShareOpenSession(
+                    client_b,
+                    primary.hostname,
+                    nfs_port,
+                    f"/export_tsmupg_{suffix}",
+                    f"m{suffix}.txt",
+                    tag=f"multi-export-{suffix}-probe",
+                )
+                actual = probe.open_once("rw", "n", create=False)
+                probe.stop()
+                results[f"multi_export_{suffix}_post_upgrade_conflict"] = (
+                    "passed" if actual == "denied" else "failed"
+                )
+                log.info(
+                    "Multi-export %s post-upgrade conflict: %s", suffix, actual
+                )
 
         _assert_state_line(c1_session, 0, "OPEN RDWR")
         _assert_state_line(c1_session, 1, "OPEN RDWR", "WRITE")
@@ -521,6 +809,51 @@ def run(ceph_cluster, **kw):
         for session in (deleg_write_session, deleg_read_session):
             _stop_share_session(session)
 
+        for session in extended_sessions.values():
+            _stop_share_session(session)
+        if alias_holder:
+            _stop_share_session(alias_holder)
+        if alias_probe:
+            _stop_share_session(alias_probe)
+        if runtime_session:
+            _stop_share_session(runtime_session)
+
+        if include_extended_coverage:
+            for suffix in EXTENDED_EXPORT_IDS:
+                client_a.exec_command(
+                    sudo=True,
+                    cmd=f"timeout 30 umount -l /mnt/tsmupg_{suffix} 2>/dev/null || true",
+                    check_ec=False,
+                )
+                try:
+                    Ceph(client_a).nfs.export.delete(
+                        nfs_name, f"/export_tsmupg_{suffix}"
+                    )
+                except Exception as exc:
+                    log.warning("extended export delete failed: %s", exc)
+            if alias_mount:
+                client_b.exec_command(
+                    sudo=True,
+                    cmd=f"timeout 30 umount -l {alias_mount} 2>/dev/null || true",
+                    check_ec=False,
+                )
+            if alias_export:
+                try:
+                    Ceph(client_a).nfs.export.delete(nfs_name, alias_export)
+                except Exception as exc:
+                    log.warning("alias export delete failed: %s", exc)
+            if runtime_mount:
+                client_a.exec_command(
+                    sudo=True,
+                    cmd=f"timeout 30 umount -l {runtime_mount} 2>/dev/null || true",
+                    check_ec=False,
+                )
+            if runtime_export:
+                try:
+                    Ceph(client_a).nfs.export.delete(nfs_name, runtime_export)
+                except Exception as exc:
+                    log.warning("runtime export delete failed: %s", exc)
+
         if ctx:
             try:
                 cleanup_grace_suite(
@@ -536,5 +869,8 @@ def run(ceph_cluster, **kw):
                 log.warning("cleanup_grace_suite failed: %s", exc)
 
     return log_workflow_summary(
-        results, title="NFS TSM ROLLING-UPGRADE STATE SUMMARY", name_width=32
+        results,
+        title="NFS TSM ROLLING-UPGRADE STATE SUMMARY",
+        name_width=32,
+        known_issues=KNOWN_ISSUES,
     )

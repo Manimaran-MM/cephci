@@ -577,21 +577,31 @@ def announce(action, expecting=None):
         log.info("\n******************** %s (Expecting: %s)\n", action, expecting)
 
 
-def log_workflow_summary(results, title="TSM WORKFLOW SUMMARY", name_width=28):
-    """Print pass/fail/skipped table. Return 1 if any failed or none passed."""
+def log_workflow_summary(
+    results, title="TSM WORKFLOW SUMMARY", name_width=28, known_issues=None
+):
+    """Print pass/fail/skipped table. Return 1 if any failed or none passed.
+
+    ``known_issues`` maps a workflow name to a JIRA ID. A failed workflow in
+    that mapping is shown as a known issue and is not treated as a new failure.
+    """
+    known_issues = known_issues or {}
     passed = [n for n, s in results.items() if s == "passed"]
     failed = [n for n, s in results.items() if s == "failed"]
     skipped = [n for n, s in results.items() if s == "skipped"]
-    rows = (
-        "\n".join("  %-*s %s" % (name_width, n, s.upper()) for n, s in results.items())
-        if results
-        else "  (no workflow tests recorded)"
-    )
-    totals = "-" * 60 + "\n  Total: %s  Passed: %s  Failed: %s  Skipped: %s" % (
-        len(results),
-        len(passed),
-        len(failed),
-        len(skipped),
+    known = [n for n in failed if n in known_issues]
+    failed = [n for n in failed if n not in known_issues]
+    rows = []
+    for name, status in results.items():
+        shown = status.upper()
+        if status == "failed" and name in known_issues:
+            shown = "KNOWN ISSUE <%s>" % known_issues[name]
+        rows.append("  %-*s %s" % (name_width, name, shown))
+    rows = "\n".join(rows) if rows else "  (no workflow tests recorded)"
+    totals = (
+        "-" * 60
+        + "\n  Total: %s  Passed: %s  Failed: %s  Skipped: %s  Known Issues: %s"
+        % (len(results), len(passed), len(failed), len(skipped), len(known))
     )
     log.info(
         "\n%s\n%s\n%s\n%s\n%s\n%s",
