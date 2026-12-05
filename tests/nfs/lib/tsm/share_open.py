@@ -214,7 +214,8 @@ class ShareOpenSession:
         )
         text = out or ""
         self._log_out(text, label=f"once {access}/{deny}")
-        return _parse_result(text, "RESULT")
+        result_key = "LOCK_RESULT" if lock is not None else "RESULT"
+        return _parse_result(text, result_key)
 
     def stop(self, wait_close_sec=25):
         """Signal hold process to CLOSE; wait for clean exit before kill.

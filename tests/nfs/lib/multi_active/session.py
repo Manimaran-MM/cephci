@@ -127,6 +127,7 @@ def session_setup(
         f"{datetime.now().strftime('%Y%m%d%H%M%S')}"
     )
 
+    NfsMultiActiveConfig.clear_placement_labels(client1, nfs_nodes, labels)
     NfsMultiActiveConfig.apply_placement_labels(
         client1,
         nfs_nodes,
