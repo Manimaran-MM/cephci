@@ -113,24 +113,26 @@ def _reboot_and_reconnect(node, timeout=_REBOOT_RECONNECT_TIMEOUT):
     raise RuntimeError(f"Failed to reconnect to {node.hostname} after reboot")
 
 
-def _wait_for_cluster_healthy(cephfs_common_utils, client, node_hostname):
-    """Wait for HEALTH_OK after a node reboot before continuing."""
+def _wait_for_cluster_healthy(cephfs_common_utils, client, context):
+    """Wait for HEALTH_OK (baseline before kernel update or after a node reboot)."""
     log.info(
-        "Waiting up to %ss for HEALTH_OK after rebooting %s",
+        "Waiting up to %ss for HEALTH_OK (%s)",
         _PER_REBOOT_HEALTH_TIMEOUT,
-        node_hostname,
+        context,
     )
     if cephfs_common_utils.wait_for_healthy_ceph(client, _PER_REBOOT_HEALTH_TIMEOUT):
-        log.error("Cluster did not reach HEALTH_OK after rebooting %s", node_hostname)
+        log.error("Cluster did not reach HEALTH_OK (%s)", context)
         return 1
-    log.info("Cluster is healthy after rebooting %s", node_hostname)
+    log.info("Cluster is HEALTH_OK (%s)", context)
     return 0
 
 
 def _reboot_node_and_wait_for_healthy(cephfs_common_utils, client, node):
     """Reboot a node, reconnect, and wait for the cluster to recover."""
     _reboot_and_reconnect(node)
-    return _wait_for_cluster_healthy(cephfs_common_utils, client, node.hostname)
+    return _wait_for_cluster_healthy(
+        cephfs_common_utils, client, f"after rebooting {node.hostname}"
+    )
 
 
 def _resolve_kernel_repo_config(test_data):
@@ -476,6 +478,11 @@ def run(ceph_cluster, **kw):
         _print_system_info(client1, "Before start of TC")
         diagnostics_started = True
         cephfs_common_utils = CephFSCommonUtils(ceph_cluster)
+
+        if _wait_for_cluster_healthy(
+            cephfs_common_utils, client1, "before kernel update"
+        ):
+            return 1
 
         if pre_or_post == "pre":
             _, kernel_package = _repo_base_and_package(url)
