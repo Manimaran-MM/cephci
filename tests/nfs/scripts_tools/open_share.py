@@ -617,7 +617,7 @@ class Nfs41(object):
         self.open_seqid = (self.open_seqid + 1) & 0xFFFFFFFF
         if create:
             openhow = struct.pack(">I", OPEN4_CREATE) + struct.pack(">I", UNCHECKED4)
-            openhow += struct.pack(">I", 0)
+            openhow += struct.pack(">II", 0, 0)
         else:
             openhow = struct.pack(">I", OPEN4_NOCREATE)
         op = (
