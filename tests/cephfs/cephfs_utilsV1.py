@@ -1331,6 +1331,13 @@ class FsUtils(object):
                     f"Creation of NFS cluster: {nfs_cluster_name} failed"
                 )
 
+            if not self.wait_for_nfs_process(
+                client, nfs_cluster_name, ispresent=True, desired_state="running"
+            ):
+                raise CommandFailed(
+                    f"NFS cluster {nfs_cluster_name} daemons did not reach running state"
+                )
+
         return cmd_out
 
     @function_execution_time
@@ -1358,6 +1365,12 @@ class FsUtils(object):
             nfscluster_ls = out.split("\n")
             if nfs_cluster_name in nfscluster_ls:
                 raise CommandFailed(f"Deletion of nfs cluster : {nfscluster_ls} failed")
+            if not self.wait_for_nfs_process(
+                client, nfs_cluster_name, ispresent=False
+            ):
+                raise CommandFailed(
+                    f"NFS cluster {nfs_cluster_name} daemons still present after removal"
+                )
         return cmd_out, cmd_rc
 
     @function_execution_time
