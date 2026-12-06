@@ -933,6 +933,49 @@ def setup_nfs_cluster(
     return export_list
 
 
+@retry(OperationFailedError, tries=30, delay=10, backoff=1)
+def _wait_ingress_service_removed(client, service_name):
+    """Wait until an NFS cluster's associated ingress service is removed."""
+    try:
+        raw = Ceph(client).orch.ls(service_name=service_name, format="json")
+        services = json.loads(raw or "[]")
+    except Exception as exc:
+        raise OperationFailedError(
+            f"Could not inspect ingress service {service_name!r}: {exc}"
+        )
+    if services:
+        raise OperationFailedError(f"Ingress service {service_name} still present")
+    return True
+
+
+def _remove_associated_ingress(client, nfs_name):
+    """Remove the HA ingress service that backs an NFS cluster, if present.
+
+    ``ceph nfs cluster delete`` removes the NFS service but does not reliably
+    remove its separately-created ``ingress.nfs.<name>`` service. A leftover
+    ingress keeps VIP/keepalived resources (including VRID 50) allocated and
+    can prevent the next HA test from reaching a full 4/4 ingress state.
+    """
+    service_name = f"ingress.nfs.{nfs_name}"
+    try:
+        raw = Ceph(client).orch.ls(service_name=service_name, format="json")
+        services = json.loads(raw or "[]")
+    except Exception as exc:
+        log.warning(
+            "Could not inspect ingress service %s; assuming it is absent: %s",
+            service_name,
+            exc,
+        )
+        return
+    if not services:
+        return
+
+    log.info("Removing associated ingress service %s", service_name)
+    Ceph(client).orch.rm(service_name, force=True)
+    _wait_ingress_service_removed(client, service_name)
+    log.info("Ingress service %s removed", service_name)
+
+
 def cleanup_cluster(clients, nfs_mount, nfs_name, nfs_export, nfs_nodes=None):
     """
     Clean up the cluster post nfs operation
@@ -983,6 +1026,7 @@ def cleanup_cluster(clients, nfs_mount, nfs_name, nfs_export, nfs_nodes=None):
     owned_exports = [f"{nfs_export}_{i}" for i in range(len(clients))]
     for export_name in owned_exports:
         Ceph(clients[0]).nfs.export.delete(nfs_name, export_name)
+    _remove_associated_ingress(clients[0], nfs_name)
     Ceph(clients[0]).nfs.cluster.delete(nfs_name)
     check_nfs_daemons_removed(clients[0], nfs_name)
 
@@ -1262,6 +1306,7 @@ def cleanup_custom_nfs_cluster_multi_export_client(
             # Delete all exports
             Ceph(clients[0]).nfs.export.delete(nfs_name, export_name)
 
+    _remove_associated_ingress(clients[0], nfs_name)
     Ceph(clients[0]).nfs.cluster.delete(nfs_name)
     check_nfs_daemons_removed(clients[0], nfs_name)
 

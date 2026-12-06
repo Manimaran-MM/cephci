@@ -54,6 +54,25 @@ class NfsMultiActiveCleanup:
 
         log_section(log, "NFS MULTI-ACTIVE CLUSTER CLEANUP")
         log.info("Removing NFS cluster %s", nfs_name)
+        ingress_service = f"ingress.nfs.{nfs_name}"
+        try:
+            out, _ = client.exec_command(
+                sudo=True,
+                cmd=f"ceph orch ls --service_name {ingress_service}",
+                check_ec=False,
+            )
+            if (out or "").strip() and "No services reported" not in out:
+                log.info("Removing associated ingress service %s", ingress_service)
+                client.exec_command(
+                    sudo=True,
+                    cmd=f"ceph orch rm {ingress_service} --force",
+                    check_ec=False,
+                )
+        except Exception as ex:
+            log.warning(
+                "Failed to remove ingress service %s: %s", ingress_service, ex
+            )
+
         try:
             client.exec_command(
                 sudo=True,
