@@ -57,7 +57,7 @@ tests:
     parallel:
     - test:
         name: Staggered NFS-only upgrade to destination image
-        module: test_cephadm_staggered_upgrade.py
+        module: test_nfs_staggered_upgrade.py
         desc: Upgrade one NFS daemon at a time using --daemon-types nfs --limit 1
         config:
           action: daemon_types

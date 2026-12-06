@@ -62,8 +62,7 @@ def run(ceph_cluster, **kw):
     osd_flags = config.get("osd_flags")
     target_image = config.get("container_image")
     action = config.get("action")
-    installer_nodes = ceph_cluster.get_nodes(role="installer")
-    node = installer_nodes[0] if installer_nodes else ceph_cluster.get_nodes(role="mon")[0]
+    node = ceph_cluster.get_nodes(role="mon")[0]
     orch = Orch(cluster=ceph_cluster, **config)
     client = ceph_cluster.get_nodes(role="client")
     # Check cluster health before upgrade
@@ -82,11 +81,17 @@ def run(ceph_cluster, **kw):
     # Staggered upgrade with daemon_types
     if action == "daemon_types":
         daemon_types = config.get("daemon_types")
-        limit = config.get("limit")
-        if CephAdm(node).ceph.orch.upgrade.start(
-            image=target_image, daemon_types=daemon_types, limit=limit
-        ):
-            raise StaggeredUpgradeError("Unable to start upgrade with daemon_types")
+        if daemon_types == "osd":
+            limit = config.get("limit")
+            if CephAdm(node).ceph.orch.upgrade.start(
+                image=target_image, daemon_types=daemon_types, limit=limit
+            ):
+                raise StaggeredUpgradeError("Unable to start upgrade with daemon_types")
+        else:
+            if CephAdm(node).ceph.orch.upgrade.start(
+                image=target_image, daemon_types=daemon_types
+            ):
+                raise StaggeredUpgradeError("Unable to start upgrade with daemon_types")
     # Staggered upgrade with services
     if action == "services":
         services = config.get("services")
