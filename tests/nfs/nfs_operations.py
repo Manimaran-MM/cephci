@@ -857,23 +857,33 @@ def setup_nfs_cluster(
             else:
                 current_export = export_name  # Fallback
 
-            # Clear any stale mount left by a previous test before mkdir
+            # Clear any stale mount left by a previous test before mkdir.  Use
+            # findmnt against /proc mount data rather than stat(): stat can hang
+            # indefinitely when the previous NFS server is gone.
             try:
-                client.exec_command(sudo=True, cmd=f"stat {nfs_mount}")
-            except CommandFailed:
-                try:
+                out, _ = client.exec_command(
+                    sudo=True,
+                    cmd=f"timeout 5 findmnt -n {nfs_mount}",
+                    check_ec=False,
+                )
+                if (out or "").strip():
                     client.exec_command(
                         sudo=True, cmd=f"umount -l {nfs_mount}", check_ec=False
                     )
-                    client.exec_command(
-                        sudo=True, cmd=f"rm -rf {nfs_mount}", check_ec=False
+                    log.info(
+                        "Cleared stale NFS mount at %s on %s",
+                        nfs_mount,
+                        client.hostname,
                     )
-                except Exception:
-                    pass
-                log.info(
-                    "Cleared stale/leftover mount at %s on %s",
+                client.exec_command(
+                    sudo=True, cmd=f"rm -rf {nfs_mount}", check_ec=False
+                )
+            except Exception as exc:
+                log.warning(
+                    "Stale mount cleanup at %s on %s failed: %s",
                     nfs_mount,
                     client.hostname,
+                    exc,
                 )
 
             client.create_dirs(dir_path=nfs_mount, sudo=True)
