@@ -3411,7 +3411,12 @@ os.system('sudo systemctl start  network')
         Mount(client)._ensure_nfs_utils()
 
         client.exec_command(sudo=True, cmd=f"mkdir -p {nfs_mount_dir}")
-        command = f"mount -t nfs -o vers=4,port={kwargs.get('port', '2049')} {nfs_server}:{nfs_export} {nfs_mount_dir}"
+        mount_opts = f"vers=4,port={kwargs.get('port', '2049')}"
+        if kwargs.get("mount_options"):
+            mount_opts = f"{mount_opts},{kwargs.get('mount_options')}"
+        command = (
+            f"mount -t nfs -o {mount_opts} {nfs_server}:{nfs_export} {nfs_mount_dir}"
+        )
         if kwargs.get("fstab"):
             try:
                 client.exec_command(sudo=True, cmd="ls -lrt /etc/fstab.backup")

@@ -30,6 +30,52 @@ def wait_for_cmd_to_succeed(client, cmd, timeout=180, interval=5):
     return False
 
 
+def run_smallfile_create_on_nfs(client, top_dir, max_attempts=3):
+    """
+    Run smallfile create on an NFS mount.
+
+    Uses a host-local network-sync-dir so thread ready files are visible to the
+    controller (NFS attribute caching breaks the default network_shared under --top).
+    """
+    sync_dir = "/var/tmp/nfs_smf_sync_" + "".join(
+        secrets.choice(string.ascii_lowercase + string.digits) for _ in range(8)
+    )
+    smallfile_base = (
+        "python3 /home/cephuser/smallfile/smallfile_cli.py "
+        "--operation create --threads 10 --file-size 4 "
+        "--files 1000 --files-per-dir 10 --dirs-per-dir 2 "
+        "--min-dirs-per-sec 1 "
+        f"--top {top_dir} --network-sync-dir {sync_dir}"
+    )
+    mkdir_cmd = smallfile_base.replace("--operation create", "--operation mkdir")
+    client.exec_command(sudo=True, cmd=f"mkdir -p {sync_dir}")
+    try:
+        log.info("Preparing smallfile directory tree on NFS export")
+        client.exec_command(sudo=True, cmd=mkdir_cmd, timeout=600)
+        for attempt in range(1, max_attempts + 1):
+            try:
+                if attempt > 1:
+                    log.info("Retrying smallfile create (attempt %s)", attempt)
+                    client.exec_command(
+                        sudo=True,
+                        cmd=f"rm -rf {top_dir}/network_shared {sync_dir}/*",
+                        check_ec=False,
+                    )
+                    client.exec_command(sudo=True, cmd=f"mkdir -p {sync_dir}")
+                    time.sleep(10)
+                client.exec_command(
+                    sudo=True, cmd=smallfile_base, timeout=600
+                )
+                return
+            except CommandFailed as exc:
+                if "starting gate" in str(exc) and attempt < max_attempts:
+                    log.warning("smallfile starting gate failure, will retry: %s", exc)
+                    continue
+                raise
+    finally:
+        client.exec_command(sudo=True, cmd=f"rm -rf {sync_dir}", check_ec=False)
+
+
 def run(ceph_cluster, **kw):
     try:
         log.info(f"MetaData Information {log.metadata} in {__name__}")
@@ -78,11 +124,17 @@ def run(ceph_cluster, **kw):
             log.info("Mount ceph nfs exports")
             nfs_client[0].exec_command(sudo=True, cmd=f"mkdir -p {nfs_mounting_dir}")
             rc = fs_util.cephfs_nfs_mount(
-                nfs_client[0], nfs_server_name, nfs_export_name, nfs_mounting_dir
+                nfs_client[0],
+                nfs_server_name,
+                nfs_export_name,
+                nfs_mounting_dir,
+                mount_options="actimeo=1",
             )
             if not rc:
                 log.error("cephfs nfs export mount failed")
                 return 1
+            log.info("Waiting for NFS mount to stabilize before IO")
+            time.sleep(30)
             out, rc = nfs_client[0].exec_command(cmd="mount")
             mount_output = out.split()
             log.info("Checking if nfs mount is passed of failed:")
@@ -92,12 +144,8 @@ def run(ceph_cluster, **kw):
             out, rc = nfs_client[0].exec_command(
                 sudo=True, cmd=f"mkdir {nfs_mounting_dir}{dir_name}"
             )
-            nfs_client[0].exec_command(
-                sudo=True,
-                cmd=f"python3 /home/cephuser/smallfile/smallfile_cli.py --operation create --threads 10 --file-size 4 "
-                f"--files 1000 --files-per-dir 10 --dirs-per-dir 2 --top "
-                f"{nfs_mounting_dir}{dir_name}",
-                timeout=300,
+            run_smallfile_create_on_nfs(
+                nfs_client[0], f"{nfs_mounting_dir}{dir_name}"
             )
 
             log.info("Removing nfs-ganesha mount dir on client:")
