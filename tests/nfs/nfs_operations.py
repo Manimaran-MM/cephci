@@ -943,17 +943,27 @@ def setup_nfs_cluster(
     return export_list
 
 
+def _ingress_services(client, service_name):
+    """Return ingress service records; treat a missing service as an empty list."""
+    raw = Ceph(client).orch.ls(service_name=service_name, format="json")
+    if isinstance(raw, tuple):
+        raw = raw[0]
+    text = (raw or "").strip()
+    if not text or "No services reported" in text:
+        return []
+    try:
+        services = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise OperationFailedError(
+            f"Could not parse ingress service {service_name!r} output: {exc}"
+        )
+    return services if isinstance(services, list) else []
+
+
 @retry(OperationFailedError, tries=30, delay=10, backoff=1)
 def _wait_ingress_service_removed(client, service_name):
     """Wait until an NFS cluster's associated ingress service is removed."""
-    try:
-        raw = Ceph(client).orch.ls(service_name=service_name, format="json")
-        services = json.loads(raw or "[]")
-    except Exception as exc:
-        raise OperationFailedError(
-            f"Could not inspect ingress service {service_name!r}: {exc}"
-        )
-    if services:
+    if _ingress_services(client, service_name):
         raise OperationFailedError(f"Ingress service {service_name} still present")
     return True
 
@@ -968,8 +978,7 @@ def _remove_associated_ingress(client, nfs_name):
     """
     service_name = f"ingress.nfs.{nfs_name}"
     try:
-        raw = Ceph(client).orch.ls(service_name=service_name, format="json")
-        services = json.loads(raw or "[]")
+        services = _ingress_services(client, service_name)
     except Exception as exc:
         log.warning(
             "Could not inspect ingress service %s; assuming it is absent: %s",
