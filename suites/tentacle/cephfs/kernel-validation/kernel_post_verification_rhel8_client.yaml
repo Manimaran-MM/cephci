@@ -151,6 +151,8 @@ tests:
       module: mds_default_values.py
       name: cephfs default values for mds
       polarion-id: "CEPH-83574284"
+      config:
+        mds_daemon_wait_timeout: 600
   -
     test:
       abort-on-fail: false

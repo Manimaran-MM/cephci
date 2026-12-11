@@ -22,7 +22,7 @@ def run(ceph_cluster, **kw):
     try:
         fs_util = FsUtils(ceph_cluster)
         cephfs_common_utils = CephFSCommonUtils(ceph_cluster)
-        config = kw.get("config")
+        config = kw.get("config") or {}
         clients = ceph_cluster.get_ceph_objects("client")
         mds_list = ceph_cluster.get_ceph_objects("mds")
         build = config.get("build", config.get("rhbuild"))
@@ -43,9 +43,18 @@ def run(ceph_cluster, **kw):
             log.error("Cluster health is not OK even after waiting for 300secs")
             return 1
 
+        mds_wait_timeout = config.get("mds_daemon_wait_timeout", 600)
+        log.info(
+            "Waiting up to %ss for MDS daemons to be running on each MDS host",
+            mds_wait_timeout,
+        )
+
         for host in host_list:
             if not fs_util.wait_for_mds_deamon(
-                client=client1, process_name=fs_name, host=host
+                client=client1,
+                process_name=fs_name,
+                host=host,
+                timeout=mds_wait_timeout,
             ):
                 raise CommandFailed(f"Failed to start MDS on particular nodes {host}")
         return 0
