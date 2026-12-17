@@ -26,17 +26,32 @@ class NfsMultiActiveClient(NfsMultiActiveClientIO):
         return ip
 
     @staticmethod
-    def mount_via_vip(client, vip, nfs_mount, export_name, port, version="4.2"):
+    def mount_via_vip(
+        client,
+        vip,
+        nfs_mount,
+        export_name,
+        port,
+        version="4.2",
+        *,
+        xprtsec=None,
+        **mount_kwargs,
+    ):
         mount_server = vip.split("/")[0]
         log.info(
-            "Mounting %s on %s via VIP %s (client IP %s)",
+            "Mounting %s on %s via VIP %s (client IP %s, xprtsec=%s)",
             export_name,
             client.hostname,
             vip,
             NfsMultiActiveClient.client_mount_ip(client),
+            xprtsec,
         )
         client.create_dirs(dir_path=nfs_mount, sudo=True)
-        mount_retry(client, nfs_mount, version, port, mount_server, export_name)
+        if xprtsec:
+            mount_kwargs["xprtsec"] = xprtsec
+        mount_retry(
+            client, nfs_mount, version, port, mount_server, export_name, **mount_kwargs
+        )
         client.exec_command(sudo=True, cmd=f"chown cephuser:cephuser {nfs_mount}")
         sleep(2)
 
@@ -66,7 +81,15 @@ class NfsMultiActiveClient(NfsMultiActiveClientIO):
 
     @staticmethod
     def remount_clients_via_vip(
-        clients, vip, nfs_mount, export_name, port, version="4"
+        clients,
+        vip,
+        nfs_mount,
+        export_name,
+        port,
+        version="4",
+        *,
+        xprtsec=None,
+        **mount_kwargs,
     ):
         """Force-remount clients on the VIP to refresh stick-table pins."""
         for client in clients:
@@ -80,7 +103,14 @@ class NfsMultiActiveClient(NfsMultiActiveClientIO):
                     err.strip(),
                 )
             NfsMultiActiveClient.mount_via_vip(
-                client, vip, nfs_mount, export_name, str(port), version
+                client,
+                vip,
+                nfs_mount,
+                export_name,
+                str(port),
+                version,
+                xprtsec=xprtsec,
+                **mount_kwargs,
             )
 
     @staticmethod

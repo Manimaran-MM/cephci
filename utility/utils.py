@@ -1655,12 +1655,13 @@ def get_cephqe_ca() -> Tuple[Optional[Any], Optional[Any]]:
     return None, None
 
 
-def generate_self_signed_certificate(subject: Dict) -> Tuple:
+def generate_self_signed_certificate(subject: Dict, days_valid: int = 30) -> Tuple:
     """
     Create and return a self-signed certificate using the provided subject information.
 
     Args:
         subject     Dictionary holding the certificate subject key/value pair
+        days_valid  Certificate validity in days (default: 30)
 
     Returns:
         device_key, device_cert, ca_cert   Tuple as strings
@@ -1690,7 +1691,9 @@ def generate_self_signed_certificate(subject: Dict) -> Tuple:
         .public_key(cert_key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(datetime.datetime.utcnow())
-        .not_valid_after(datetime.datetime.utcnow() + datetime.timedelta(days=30))
+        .not_valid_after(
+            datetime.datetime.utcnow() + datetime.timedelta(days=days_valid)
+        )
         .add_extension(
             x509.SubjectAlternativeName(
                 [
@@ -1702,6 +1705,11 @@ def generate_self_signed_certificate(subject: Dict) -> Tuple:
                         if name and name != subject["common_name"]
                     ],
                     x509.IPAddress(ip_address(subject["ip_address"])),
+                    *[
+                        x509.IPAddress(ip_address(ip))
+                        for ip in subject.get("extra_ip_addresses", [])
+                        if ip and ip != subject["ip_address"]
+                    ],
                 ]
             ),
             critical=False,

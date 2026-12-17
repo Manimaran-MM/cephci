@@ -318,6 +318,10 @@ def setup_tls_client(client_node, ca_cert):
     """Install ktls-utils, drop CA trust for tlshd, and restart tlshd on the client."""
     log.info("Installing ktls-utils on client node %s", client_node.hostname)
     Package(client_node).install("ktls-utils")
+    # NFSv4 xprtsec=tls needs the kernel tls module (ktls); load it explicitly —
+    # some clients have nfsv4 loaded without tls, which yields mount(2) EIO.
+    log.info("Loading kernel tls module on %s", client_node.hostname)
+    client_node.exec_command(sudo=True, cmd="modprobe tls")
 
     log.info("Configuring tlshd on client node %s", client_node.hostname)
     cert_dir = "/etc/pki/ca-trust/source/anchors"
@@ -330,12 +334,14 @@ def setup_tls_client(client_node, ca_cert):
         )
         cert_file.write(ca_cert)
         cert_file.flush()
+        cert_file.close()
     except AttributeError:
         cert_file = client_node.remote_file(
             sudo=True, file_name=cert_path, file_mode="wb"
         )
         cert_file.write(ca_cert.encode("utf-8"))
         cert_file.flush()
+        cert_file.close()
 
     client_node.exec_command(
         sudo=True,
@@ -357,6 +363,11 @@ def setup_tls_client(client_node, ca_cert):
     log.info("Restarting tlshd on %s", client_node.hostname)
     client_node.exec_command(sudo=True, cmd="systemctl enable --now tlshd")
     client_node.exec_command(sudo=True, cmd="systemctl restart tlshd")
+    # Wait until tlshd is active before callers attempt xprtsec=tls mounts.
+    client_node.exec_command(
+        sudo=True,
+        cmd="timeout 30 bash -c 'until systemctl is-active --quiet tlshd; do sleep 1; done'",
+    )
 
 
 def check_mount_fails(client_node, mount_cmd):
@@ -650,6 +661,49 @@ def generate_tls_cert_bundle(nfs_node):
     return cert_key, cert, ca_cert
 
 
+def generate_tls_cert_bundle_for_vip(
+    vip_ip,
+    hostnames=None,
+    host_ips=None,
+    *,
+    common_name=None,
+    days_valid=30,
+):
+    """
+    Generate TLS PEMs whose SAN covers the ingress VIP and NFS backend hosts.
+
+    Used by AA+TLS combo stacks where clients mount via VIP (IP or name).
+
+    Returns (cert_key, cert, ca_cert).
+    """
+    vip_ip = vip_ip.split("/")[0]
+    hostnames = [h for h in (hostnames or []) if h]
+    host_ips = [ip for ip in (host_ips or []) if ip and ip != vip_ip]
+    cn = common_name or vip_ip
+    log.info(
+        "Generating VIP-SAN TLS cert cn=%s vip=%s hosts=%s host_ips=%s",
+        cn,
+        vip_ip,
+        hostnames,
+        host_ips,
+    )
+    subject = {
+        "common_name": cn,
+        "ip_address": vip_ip,
+        "extra_dns_names": hostnames,
+        "extra_ip_addresses": host_ips,
+    }
+    cert_key, cert, ca_cert = generate_self_signed_certificate(
+        subject, days_valid=days_valid
+    )
+    if not ca_cert:
+        ca_cert = cert
+        log.warning(
+            "No cephqe CA available; using self-signed server cert PEM as ssl_ca_cert"
+        )
+    return cert_key, cert, ca_cert
+
+
 def corrupt_pem_material(pem_text):
     """
     Return a copy of ``pem_text`` with a few characters altered in the first base64 body
@@ -678,16 +732,22 @@ def write_client_tls_ca_cert(client_node, ca_cert):
         )
         cert_file.write(ca_cert)
         cert_file.flush()
+        cert_file.close()
     except AttributeError:
         cert_file = client_node.remote_file(
             sudo=True, file_name=TLS_CLIENT_CA_PATH, file_mode="wb"
         )
         cert_file.write(ca_cert.encode("utf-8"))
         cert_file.flush()
+        cert_file.close()
     client_node.exec_command(
         sudo=True, cmd=f"restorecon -Rv {cert_dir}", check_ec=False
     )
     client_node.exec_command(sudo=True, cmd="systemctl restart tlshd")
+    client_node.exec_command(
+        sudo=True,
+        cmd="timeout 30 bash -c 'until systemctl is-active --quiet tlshd; do sleep 1; done'",
+    )
 
 
 def _write_remote_pem(client_node, file_path, pem_text):
@@ -696,10 +756,12 @@ def _write_remote_pem(client_node, file_path, pem_text):
         remote = client_node.remote_file(sudo=True, file_name=file_path, file_mode="w")
         remote.write(pem_text)
         remote.flush()
+        remote.close()
     except AttributeError:
         remote = client_node.remote_file(sudo=True, file_name=file_path, file_mode="wb")
         remote.write(pem_text.encode("utf-8"))
         remote.flush()
+        remote.close()
 
 
 def build_stunnel_nfs_mount_cmd(export_path, mount_path, version, accept_port):

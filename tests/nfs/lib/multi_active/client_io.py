@@ -396,22 +396,25 @@ class NfsMultiActiveClientIO:
 
     @staticmethod
     def _stop_dd(client, io_dir, error_box=None):
-        """Stop the background dd loop on the client."""
+        """Stop the background dd loop on the client.
+
+        Kill the wrapper shell/timeout as well as dd so loops cannot keep
+        retrying after umount (touch of the NFS stop file may hang or fail).
+        """
         if error_box is not None:
             error_box["stopped"] = True
         stop_file = NfsMultiActiveClientIO._dd_stop_file(io_dir)
         dd_file = NfsMultiActiveClientIO._dd_data_file(io_dir, client)
+        # pkill matches timeout/sh wrappers whose argv embed these paths.
         client.exec_command(
             sudo=True,
-            cmd=f"timeout 10 pkill -9 -f 'dd if=/dev/zero of={dd_file}'",
+            cmd=(
+                f"timeout 10 pkill -9 -f 'dd if=/dev/zero of={dd_file}' || true; "
+                f"timeout 10 pkill -9 -f '{stop_file}' || true; "
+                f"timeout 5 touch {stop_file} || true"
+            ),
             check_ec=False,
-            timeout=15,
-        )
-        client.exec_command(
-            sudo=True,
-            cmd=f"timeout 10 touch {stop_file}",
-            check_ec=False,
-            timeout=15,
+            timeout=30,
         )
         log.info("Stopped background dd on %s", client.hostname)
 
@@ -631,22 +634,24 @@ class NfsMultiActiveClientIO:
 
     @staticmethod
     def _stop_fio(client, io_dir, error_box=None):
-        """Stop the background fio loop on the client."""
+        """Stop the background fio loop on the client.
+
+        Kill wrapper processes as well as fio so loops cannot keep retrying
+        after umount (touch of the NFS stop file may hang or fail).
+        """
         if error_box is not None:
             error_box["stopped"] = True
         stop_file = NfsMultiActiveClientIO._fio_stop_file(io_dir)
         job_name = NfsMultiActiveClientIO._fio_job_name(client)
         client.exec_command(
             sudo=True,
-            cmd=f"timeout 10 pkill -9 -f 'fio.*{job_name}'",
+            cmd=(
+                f"timeout 10 pkill -9 -f 'fio.*{job_name}' || true; "
+                f"timeout 10 pkill -9 -f '{stop_file}' || true; "
+                f"timeout 5 touch {stop_file} || true"
+            ),
             check_ec=False,
-            timeout=15,
-        )
-        client.exec_command(
-            sudo=True,
-            cmd=f"timeout 10 touch {stop_file}",
-            check_ec=False,
-            timeout=15,
+            timeout=30,
         )
         log.info("Stopped background fio on %s", client.hostname)
 

@@ -76,17 +76,56 @@ class NfsMultiActiveConfig:
         return placement
 
     @staticmethod
-    def build_nfs_spec(nfs_hosts, nfs_count, nfs_name, nfs_backend_port, label=None):
+    def build_nfs_spec(
+        nfs_hosts,
+        nfs_count,
+        nfs_name,
+        nfs_backend_port,
+        label=None,
+        *,
+        ssl=False,
+        certificate_source=None,
+        ssl_cert=None,
+        ssl_key=None,
+        ssl_ca_cert=None,
+        tls_min_version=None,
+        tls_ciphers=None,
+        tls_ktls=None,
+        tls_debug=None,
+        extra_spec=None,
+    ):
+        """Build NFS orch spec; optional TLS fields merge into ``spec``."""
+        spec = {
+            "port": nfs_backend_port,
+            "enable_haproxy_protocol": True,
+        }
+        if ssl:
+            spec["ssl"] = True
+            if certificate_source:
+                spec["certificate_source"] = certificate_source
+            if ssl_cert is not None:
+                spec["ssl_cert"] = ssl_cert.rstrip("\n")
+            if ssl_key is not None:
+                spec["ssl_key"] = ssl_key.rstrip("\n")
+            if ssl_ca_cert is not None:
+                spec["ssl_ca_cert"] = ssl_ca_cert.rstrip("\n")
+            if tls_min_version is not None:
+                spec["tls_min_version"] = tls_min_version
+            if tls_ciphers is not None:
+                spec["tls_ciphers"] = tls_ciphers
+            if tls_ktls is not None:
+                spec["tls_ktls"] = tls_ktls
+            if tls_debug is not None:
+                spec["tls_debug"] = tls_debug
+        if extra_spec:
+            spec.update(extra_spec)
         return {
             "service_type": "nfs",
             "service_id": nfs_name,
             "placement": NfsMultiActiveConfig._nfs_placement(
                 nfs_hosts, nfs_count, label
             ),
-            "spec": {
-                "port": nfs_backend_port,
-                "enable_haproxy_protocol": True,
-            },
+            "spec": spec,
         }
 
     @staticmethod
@@ -138,6 +177,7 @@ class NfsMultiActiveConfig:
         *,
         ingress_hostnames=None,
         label=None,
+        haproxy_peer_communication_port=None,
     ):
         """Ingress placement: hosts or label only — never count."""
         if label:
@@ -149,18 +189,23 @@ class NfsMultiActiveConfig:
                     "does not use a label"
                 )
             placement = {"hosts": ingress_hostnames}
+        spec = {
+            "backend_service": f"nfs.{nfs_name}",
+            "frontend_port": ingress_frontend_port,
+            "monitor_port": ingress_monitor_port,
+            "virtual_ip": vip,
+            "health_check_interval": health_check_interval,
+            "enable_haproxy_protocol": True,
+        }
+        if haproxy_peer_communication_port is not None:
+            spec["haproxy_peer_communication_port"] = int(
+                haproxy_peer_communication_port
+            )
         return {
             "service_type": "ingress",
             "service_id": f"nfs.{nfs_name}",
             "placement": placement,
-            "spec": {
-                "backend_service": f"nfs.{nfs_name}",
-                "frontend_port": ingress_frontend_port,
-                "monitor_port": ingress_monitor_port,
-                "virtual_ip": vip,
-                "health_check_interval": health_check_interval,
-                "enable_haproxy_protocol": True,
-            },
+            "spec": spec,
         }
 
     @staticmethod

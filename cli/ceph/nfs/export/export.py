@@ -39,14 +39,22 @@ class Export(Cli):
             squash (str) : value to squash
             client-addr (str) : Authorized client hostname/IP
             cmount_path: If set, pass --cmount_path using the subvol getpath
+
+        Note:
+            ``fs`` is the CephFS volume name used for subvolume group/create/getpath
+            (e.g. ``cephfs``, ``cephfs-DC1``). ``fs_name`` is the first argument to
+            ``ceph nfs export create`` (export FS type, typically ``cephfs``).
         """
+        # CephFS volume for subvolume ops (3AZ uses cephfs-DC1/DC2/DC3)
+        volume = fs or fs_name or "cephfs"
+
         # Step 1: Check if the subvolume group is present.If not, create subvolume group
-        cmd = "ceph fs subvolumegroup ls cephfs"
+        cmd = f"ceph fs subvolumegroup ls {volume}"
         out = self.execute(sudo=True, cmd=cmd)
         if "ganeshagroup" not in out[0]:
-            cmd = "ceph fs subvolumegroup create cephfs ganeshagroup "
+            cmd = f"ceph fs subvolumegroup create {volume} ganeshagroup "
             self.execute(sudo=True, cmd=cmd)
-            log.info("Subvolume group created successfully")
+            log.info("Subvolume group created successfully on %s", volume)
         subvol_name = nfs_export.replace("/", "")
 
         enctag = kwargs.get("enctag", None)
@@ -60,12 +68,16 @@ class Export(Cli):
         subvol_kwargs = {k: v for k, v in kwargs.items() if k in ("enctag")}
 
         # Step 2: Create subvolume
-        cmd = f"ceph fs subvolume create cephfs {subvol_name} --group_name ganeshagroup --namespace-isolated "
+        cmd = (
+            f"ceph fs subvolume create {volume} {subvol_name} "
+            f"--group_name ganeshagroup --namespace-isolated "
+        )
         cmd = "".join(cmd + build_cmd_from_args(**subvol_kwargs))
         self.execute(sudo=True, cmd=cmd)
         # Get volume path
         cmd = (
-            f"ceph fs subvolume getpath cephfs {subvol_name} --group_name ganeshagroup "
+            f"ceph fs subvolume getpath {volume} {subvol_name} "
+            f"--group_name ganeshagroup "
         )
         out = self.execute(sudo=True, cmd=cmd)
         if isinstance(out, tuple):
@@ -79,7 +91,8 @@ class Export(Cli):
         if not path:
             raise RuntimeError(
                 f"ceph fs subvolume getpath returned empty path for {subvol_name!r} "
-                f"(nfs_export={nfs_export!r}); cannot create NFS export."
+                f"on volume {volume!r} (nfs_export={nfs_export!r}); "
+                f"cannot create NFS export."
             )
 
         # Step 3: Create export

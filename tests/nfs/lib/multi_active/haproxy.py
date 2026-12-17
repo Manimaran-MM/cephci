@@ -3,6 +3,7 @@
 import re
 from time import monotonic, sleep
 
+from ceph.utils import is_client
 from cli.exceptions import ConfigError, OperationFailedError
 from tests.nfs.lib.multi_active.client import NfsMultiActiveClient
 from tests.nfs.lib.multi_active.constants import log_section
@@ -28,6 +29,29 @@ class NfsMultiActiveHaproxy:
                 clients[0] if clients else ceph_cluster.get_nodes("installer")[0]
             )
         self.validator = NfsMultiActiveValidation(ceph_cluster, info_client)
+        self._socat_ready = False
+
+    @staticmethod
+    def ensure_socat_on_servers(ceph_cluster):
+        """Install socat on all server (non-client) nodes; skip if already present.
+
+        Host-side socat is required to query the HAProxy admin stats socket
+        under ``/var/lib/ceph/*/haproxy.*``.
+        """
+        servers = [node for node in ceph_cluster.get_nodes() if not is_client(node)]
+        if not servers:
+            log.warning("No server nodes found to ensure socat")
+            return
+        log_section(log, f"PRE-REQ — ensure socat on {len(servers)} server node(s)")
+        for node in servers:
+            out, _ = node.exec_command(
+                sudo=True, cmd="command -v socat", check_ec=False
+            )
+            if (out or "").strip():
+                log.info("socat already present on %s", node.hostname)
+                continue
+            log.info("Installing socat on %s", node.hostname)
+            node.exec_command(sudo=True, cmd="yum install -y socat")
 
     def validate_entries(
         self,
@@ -38,6 +62,9 @@ class NfsMultiActiveHaproxy:
         timings=None,
     ):
         """Validate stick table is empty or matches mounted clients (poll up to timeout)."""
+        if not self._socat_ready:
+            self.ensure_socat_on_servers(self.ceph_cluster)
+            self._socat_ready = True
         mounted_clients = mounted_clients or []
         info_client = info_client or self.info_client
         haproxy_daemons = self._running_haproxy_daemons()
